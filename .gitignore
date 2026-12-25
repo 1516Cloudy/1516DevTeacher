@@ -1,0 +1,9 @@
+/target
+/data
+.env*
+*.db*
+*.sqlite*
+*.conf
+*.key
+*.pem
+.DS_Store

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">1516软件教练 · 书页上的猫头鹰</title>
+  <defs>
+    <linearGradient id="green" x1="0" x2=".3" y1="0" y2="1"><stop stop-color="#258a70"/><stop offset="1" stop-color="#104c44"/></linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2=".9" y2=".8"><stop stop-color="#fffef6"/><stop offset="1" stop-color="#e1f2d8"/></linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" height="165%" width="160%"><feDropShadow dx="0" dy="7" stdDeviation="5" flood-color="#133b32" flood-opacity=".22"/></filter>
+  </defs>
+  <g filter="url(#shadow)"><rect x="17" y="13" width="222" height="222" rx="64" fill="url(#green)"/>
+    <path d="M43 56Q94 54 128 81Q162 54 213 56L205 141Q200 184 128 204Q56 184 51 141Z" fill="url(#page)"/>
+    <path d="M50 165Q92 164 128 194Q164 164 206 165L206 183Q151 187 128 210Q105 187 50 183Z" fill="#ffd474"/>
+    <path d="M128 81L128 190" stroke="#badbbd" stroke-width="3"/>
+    <g fill="#fffdf6" stroke="#153f38" stroke-width="8"><circle cx="91" cy="114" r="33"/><circle cx="165" cy="114" r="33"/></g>
+    <g fill="#153f38"><circle cx="97" cy="117" r="13"/><circle cx="159" cy="117" r="13"/></g>
+    <g fill="white"><circle cx="101" cy="112" r="4"/><circle cx="163" cy="112" r="4"/></g>
+    <path d="M112 142Q128 130 144 142L128 163Z" fill="#ed982d"/>
+    <path d="M178 23Q180 45 201 47Q180 49 178 70Q176 49 155 47Q176 45 178 23" fill="#ffd474"/>
+  </g>
+</svg>
