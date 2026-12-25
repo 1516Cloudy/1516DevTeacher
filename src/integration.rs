@@ -1,6 +1,6 @@
 //! Exercise the HTTP service, including extraction, cookies, transactions and the
 //! actual on-disk database. Each test owns a different temporary workspace.
-use crate::{App, db, init, now, routes};
+use crate::{App, db, demo, now, routes};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -23,9 +23,7 @@ struct Site {
 impl Site {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.db");
-        init(&path).unwrap();
-        let router = routes(App { path, secure: true });
+        let router = routes(App::open(dir.path(), true, false).unwrap());
         Self { router, dir }
     }
 
@@ -94,6 +92,85 @@ impl Site {
             .map(|row| row.unwrap())
             .collect()
     }
+}
+
+#[tokio::test]
+async fn demo_is_opt_in_and_expires_only_old_demo_workspaces() {
+    let mut site = Site::new();
+    let guest = json!({"op":"guest"});
+    site.expect("", guest.clone(), DENIED).await;
+    let persistent = site.register("自托管主管", "").await;
+    let demo = App::open(site.dir.path(), true, true).unwrap();
+    let regular = std::mem::replace(&mut site.router, routes(demo.clone()));
+    for (router, enabled) in [(&regular, false), (&site.router, true)] {
+        let response = router
+            .clone()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let page = to_bytes(response.into_body(), 65536).await.unwrap();
+        let html = std::str::from_utf8(&page).unwrap();
+        assert_eq!(html.contains("<body data-demo>"), enabled);
+        assert!(html.contains(r#"src="./app.js""#));
+    }
+    assert!(
+        site.ok(&persistent, json!({"op":"initial"}))
+            .await
+            .is_null()
+    );
+    let response = site.send("", guest.clone()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Max-Age=86400"));
+    let first = cookie.split(';').next().unwrap();
+    site.expect(first, guest.clone(), BAD).await;
+    let user = &site.state(first).await["user"];
+    assert_eq!(user["admin"], true);
+    site.publish(first, &draft(0, 48, false)).await;
+    site.ok(first, json!({"op":"save","draft":draft(1, 24, false)}))
+        .await;
+    site.ok(first, create(&user["id"], 1, Some(now() - 60)))
+        .await;
+    site.ok(first, json!({"op":"invite"})).await;
+    let second = site.send("", guest).await;
+    let second = second.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let other = site.state(second).await;
+    assert_ne!(other["user"]["team"], user["team"]);
+    assert_eq!(other["tickets"], json!([]));
+    let mut conn = demo.connect().unwrap();
+    let time = now();
+    conn.execute(
+        "UPDATE teams SET created_at=? WHERE id=?",
+        [time - demo::LIFETIME, user["team"].as_i64().unwrap()],
+    )
+    .unwrap();
+    demo.maintain(&mut conn, time - 1).unwrap();
+    assert_eq!(site.state(first).await["tickets"][0]["notified"], true);
+    demo.maintain(&mut conn, time).unwrap();
+    assert!(site.ok(first, json!({"op":"initial"})).await.is_null());
+    assert_eq!(site.state(second).await["user"], other["user"]);
+    for table in [
+        "events",
+        "reminders",
+        "tickets",
+        "drafts",
+        "versions",
+        "invites",
+    ] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    site.router = regular;
+    assert_eq!(site.state(&persistent).await["user"]["name"], "自托管主管");
 }
 
 fn signup(name: &str, invite: &str) -> Value {
@@ -259,7 +336,7 @@ async fn publishing_requires_fresh_confirmation_and_preserves_outstanding_work()
     .await;
     let notified = &site.ok(&admin, create(owner, 1, None)).await["id"];
     // Age a relative deadline without waiting two days or treating it as fixed.
-    let conn = db(&site.dir.path().join("test.db")).unwrap();
+    let conn = db(&site.dir.path().join("teacher.sqlite3")).unwrap();
     conn.execute(
         "UPDATE tickets SET created=created-180000, due=due-180000 WHERE id=?",
         [notified.as_i64().unwrap()],

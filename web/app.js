@@ -3,7 +3,8 @@ const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
 const main = $("#main"),
   nav = $("#nav"),
-  dialog = $("#dialog");
+  dialog = $("#dialog"),
+  demo = document.body.hasAttribute("data-demo");
 dialog.addEventListener("close", () => {
   if (!dialog.open) dialog.replaceChildren();
 });
@@ -98,7 +99,7 @@ function modal(title, body) {
   if (!dialog.open) dialog.showModal();
 }
 async function api(op, extra = {}) {
-  const res = await fetch("/api", {
+  const res = await fetch("./api", {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Teacher": "1" },
     body: JSON.stringify({ op, ...extra }),
@@ -132,6 +133,10 @@ function reset() {
 }
 function header() {
   const u = userState?.user;
+  if (demo) {
+    $("#guest-entry").innerHTML =
+      `访客退出后无法登录找回。${!u && step !== 4 ? item("guest", "免注册试用", "primary") : ""}`;
+  }
   nav.innerHTML = u
     ? `${item("board", "回访台", view === "board" ? "active" : "")}${u.admin ? item("coach", "搭建应用", view === "coach" ? "active" : "") : ""}${item("team", "团队与说明", view === "team" ? "active" : "")}${item("logout", "退出", "quiet")}`
     : `${item("join", "加入团队")}${item("login", "登录", "outline")}`;
@@ -141,6 +146,37 @@ async function start() {
   reset();
   if (userState && (userState.version || !userState.user.admin)) return board();
   return coach();
+}
+async function guest() {
+  if (!demo || userState) return;
+  const checked = $$('#publish [name="case"]').map((box) =>
+    box.checked ? box.value : null,
+  );
+  const bar = $("header");
+  bar.inert = main.inert = true;
+  try {
+    await api("guest");
+    userState = await api("state");
+    header();
+    if (step < 4) {
+      // Keep partially entered examples and the local CSV column mapping intact.
+      $(".actions.end").insertAdjacentHTML("beforeend", item("save", "保存草稿"));
+      $("main footer").textContent =
+        `演练工单只在当前页面使用。${userState.user.team_name}`;
+    }
+    if (config().title.trim() && config().field.trim())
+      await api("save", { draft });
+    if (step === 4) {
+      await coach();
+      // Keep only confirmations whose outcomes still match the server preview.
+      $$('#publish [name="case"]').forEach((box, i) => {
+        box.checked = checked[i] === box.value;
+      });
+    }
+    message("已进入临时工作区。访客退出后无法登录找回。");
+  } finally {
+    bar.inert = main.inert = false;
+  }
 }
 function auth(kind) {
   const mode =
@@ -264,11 +300,14 @@ function overview(r) {
 }
 function acceptance() {
   const delta = review?.impact || [],
-    changed = review?.before;
+    changed = review?.before,
+    enter = demo
+      ? item("guest", "免注册试用并继续", "primary") + item("register", "创建工作区")
+      : item("register", "创建工作区并继续", "primary");
   return `<section class="work"><h1>逐条核对，再交给团队</h1><p>勾选你认可的结果。不同意时，可以返回上一步修改。</p>
  <form id="publish">${cases.map((label, i) => `<label class="case"><input type="checkbox" name="case" value="${esc(results[i])}" required><span>${label}</span><b>${changed && changed[i] !== results[i] ? `<s>${esc(changed[i])}</s> → ` : ""}${esc(results[i])}</b></label>`).join("")}
- <div class="actions">${item("back", "上一步", "outline")}${userState ? `<button class="primary" ${review?.unmodified ? "disabled" : ""}>发布第 ${draft.base + 1} 版</button>` : item("register", "创建工作区并继续", "primary")}${userState ? "" : item("login", "登录")}</div>
- <small>${review?.unmodified ? "规则和提醒都没变，无需重复发布。" : userState ? "发布后，员工即可使用。旧版本会保留。" : "注册后请按团队实际情况核对一次。"}</small></form></section>
+ <div class="actions">${item("back", "上一步", "outline")}${userState ? `<button class="primary" ${review?.unmodified ? "disabled" : ""}>发布第 ${draft.base + 1} 版</button>` : enter}${userState ? "" : item("login", "登录")}</div>
+ <small>${review?.unmodified ? "规则和提醒都没变，无需重复发布。" : userState ? "发布后，员工即可使用。旧版本会保留。" : demo ? "免注册试用会保留当前草稿。访客退出后无法登录找回。" : "注册后请按团队实际情况核对一次。"}</small></form></section>
  <section class="preview"><div class="split"><b>本次变更</b><span class="tag">跨团队隔离检查通过</span></div>${overview(config())}
  <div class="paper"><h3>${review ? `${delta.length} 张工单受影响` : "首次发布"}</h3><p>权限和结单条件对所有工单即时生效。提醒时间${draft.adjust ? "也会调整未提醒的相对时间工单" : "只用于新单"}。</p>
  ${review ? `<p>其他 ${review.total - delta.length} 张不变。已发提醒 ${review.notified} 条，不会重复发。</p>` : ""}${delta.map((x) => `<small>#${x.id} ${esc(x.customer)} · ${esc(x.changes.join("、"))}</small>`).join("")}</div></section>`;
@@ -418,6 +457,8 @@ async function click(b) {
   const { op, value } = b.dataset;
   const id = Number(b.dataset.id);
   switch (op) {
+    case "guest":
+      return guest();
     case "login":
     case "register":
     case "join":
@@ -566,7 +607,7 @@ async function submit(f) {
       userState = await api("state");
       reset();
       board();
-      message(`第 ${userState.version} 版已生效。可以登记正式工单了。`);
+      message(`第 ${userState.version} 版已生效。可以登记${demo ? "虚构" : "正式"}工单了。`);
       return;
     case "new":
       await api("create", {

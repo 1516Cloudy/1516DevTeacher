@@ -1,4 +1,5 @@
 mod auth;
+mod demo;
 mod workflow;
 use axum::{
     Json, Router,
@@ -61,21 +62,54 @@ fn db(path: &Path) -> Result<Connection> {
     c.pragma_update(None, "foreign_keys", true)?;
     Ok(c)
 }
-fn init(path: &Path) -> Result<()> {
-    let c = db(path)?;
-    c.pragma_update(None, "journal_mode", "WAL")?;
-    auth::init(&c)?;
-    workflow::init(&c)?;
-    workflow::tick(&c, now())
-}
 #[derive(Clone)]
 struct App {
     path: PathBuf,
     secure: bool,
+    demo: bool,
+}
+impl App {
+    fn open(dir: &Path, secure: bool, demo: bool) -> Result<Self> {
+        let path = dir.join(if demo {
+            "teacher-demo.sqlite3"
+        } else {
+            "teacher.sqlite3"
+        });
+        let app = Self { path, secure, demo };
+        let mut c = app.connect()?;
+        c.pragma_update(None, "journal_mode", "WAL")?;
+        auth::init(&c)?;
+        workflow::init(&c)?;
+        if demo {
+            c.execute_batch("CREATE INDEX IF NOT EXISTS demo_expiry ON teams(created_at)")?;
+        }
+        app.maintain(&mut c, now())?;
+        Ok(app)
+    }
+
+    fn connect(&self) -> Result<Connection> {
+        let c = db(&self.path)?;
+        if self.demo {
+            // Limit growth to 256 MiB with SQLite's default 4 KiB pages.
+            c.pragma_update(None, "max_page_count", 65536)?;
+        }
+        Ok(c)
+    }
+
+    fn maintain(&self, c: &mut Connection, time: i64) -> Result<()> {
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if self.demo {
+            demo::expire(&tx, time)?;
+        }
+        workflow::tick(&tx, time)?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Guest,
     Register {
         name: String,
         password: String,
@@ -127,19 +161,34 @@ fn cookie(headers: &HeaderMap) -> &str {
         .and_then(|s| s.split(';').find_map(|p| p.trim().strip_prefix("teacher=")))
         .unwrap_or("")
 }
-fn respond(c: &Connection, token: &str, req: Request, secure: bool) -> Result<Response> {
+fn respond(c: &Connection, token: &str, req: Request, app: &App) -> Result<Response> {
     use Request::*;
     let session = |key: &str| {
         let h = format!(
             "teacher={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
-            if key.is_empty() { 0 } else { 604800 },
-            if secure { "; Secure" } else { "" }
+            if key.is_empty() {
+                0
+            } else if app.demo {
+                demo::LIFETIME
+            } else {
+                604800
+            },
+            if app.secure { "; Secure" } else { "" }
         );
         ([(header::SET_COOKIE, h)], Json(json!({}))).into_response()
     };
     let time = now();
     match req {
         Rehearse { rules } => return Ok(Json(workflow::rehearse(&rules)?).into_response()),
+        Guest => {
+            if !app.demo {
+                return Err(Error::denied("当前服务未开放访客体验"));
+            }
+            if auth::current(c, token).is_ok() {
+                return Err(Error::bad("当前已登录，请刷新页面"));
+            }
+            return Ok(session(&auth::guest(c)?));
+        }
         Register {
             name,
             password,
@@ -163,6 +212,9 @@ fn respond(c: &Connection, token: &str, req: Request, secure: bool) -> Result<Re
         }
         result => result?,
     };
+    if app.demo {
+        demo::check_capacity(c, &req, u.team)?;
+    }
     workflow::tick(c, time)?;
     let data: Value = match req {
         Initial | State => workflow::state(c, &u, time)?,
@@ -207,9 +259,9 @@ async fn api(
         return Err(Error::denied("请在应用内操作"));
     }
     tokio::task::spawn_blocking(move || {
-        let mut c = db(&s.path)?;
+        let mut c = s.connect()?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let response = respond(&tx, cookie(&headers), request, s.secure)?;
+        let response = respond(&tx, cookie(&headers), request, &s)?;
         tx.commit()?;
         Ok(response)
     })
@@ -234,11 +286,23 @@ async fn secure_headers(req: axum::http::Request<Body>, next: axum::middleware::
     response
 }
 fn routes(app: App) -> Router {
+    let demo = app.demo;
+    let index = include_str!("../web/index.html");
     let mut router = Router::new()
+        .route(
+            "/",
+            get(move || async move {
+                let page = if demo {
+                    index.replacen("<body>", "<body data-demo>", 1)
+                } else {
+                    index.to_owned()
+                };
+                axum::response::Html(page)
+            }),
+        )
         .route("/api", post(api))
         .layer(DefaultBodyLimit::max(32768));
     for (url, mime, data) in [
-        ("/", "text/html", include_str!("../web/index.html")),
         ("/app.js", "text/javascript", include_str!("../web/app.js")),
         ("/style.css", "text/css", include_str!("../web/style.css")),
         (
@@ -272,24 +336,27 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     }
     let dir = PathBuf::from(env::var_os("DATA_DIR").unwrap_or_else(|| "data".into()));
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join("teacher.sqlite3");
-    init(&path).map_err(|_| "数据库初始化失败")?;
+    let demo = env::var("DEMO_MODE").as_deref() == Ok("1");
+    let app = App::open(&dir, secure, demo).map_err(|_| "数据库初始化失败")?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let background = path.clone();
+    let background = app.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let p = background.clone();
+            let service = background.clone();
             if !matches!(
-                tokio::task::spawn_blocking(move || workflow::tick(&db(&p)?, now())).await,
+                tokio::task::spawn_blocking(
+                    move || service.maintain(&mut service.connect()?, now())
+                )
+                .await,
                 Ok(Ok(()))
             ) {
-                eprintln!("未能刷新站内提醒")
+                eprintln!("工作区定期维护失败")
             }
         }
     });
     println!("1516软件教练 · {}", listener.local_addr()?);
-    axum::serve(listener, routes(App { path, secure }))
+    axum::serve(listener, routes(app))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

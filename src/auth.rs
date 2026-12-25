@@ -75,6 +75,13 @@ fn valid_name(value: &str, max: usize) -> bool {
     !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
 }
 
+// Guests use the normal authorization and session flow. The random password
+// is never returned, so knowing the displayed username cannot restore access.
+pub fn guest(db: &Connection) -> Result<String> {
+    let name = format!("访客-{}", token::<8>()?);
+    register(db, &name, &token::<32>()?, "体验工作区", "")
+}
+
 pub fn register(
     db: &Connection,
     name: &str,
