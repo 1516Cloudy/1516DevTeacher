@@ -9,18 +9,27 @@ const {
   addVersion,
   buildPrompt,
   changeNext,
+  coachPrompt,
   demonstration,
   examples,
   guidedPlan,
+  independentProject,
+  lessonName,
   lines,
   pass,
   planPrompt,
+  practiceNext,
+  practiceQuestion,
+  practiceReport,
   progress,
   project,
   readHtml,
   readPlan,
+  reflect,
   restore,
   revision,
+  supportLevels,
+  trialOutcomes,
   walkthrough,
 } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
@@ -288,8 +297,7 @@ test('多个项目完成改版时，复制其中任意项目的旧版或新版�
   assert.equal(progress([ledger, fresh, inventory]), 3);
 });
 
-test('教练只能看到当前草稿与检查项，追问不携带作品源码和管理凭据', async () => {
-  const { coachPrompt } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
+test('教练只能看到当前草稿与检查项，追问不携带作品源码和管理凭据', () => {
   const p = guided();
   accept(p);
   revision(p);
@@ -303,4 +311,93 @@ test('教练只能看到当前草稿与检查项，追问不携带作品源码�
   assert.ok(!prompt.includes(first));
   assert.doesNotMatch(prompt, /private-publish-secret|private-trial-note/);
   assert.doesNotMatch(buildPrompt(p).prompt, /private-publish-secret|private-trial-note/);
+});
+
+test('复盘由学员自行选择，每次练习给出相应的回顾问题和下一步', () => {
+  const p = guided();
+  const v = p.versions[0];
+  assert.throws(() => reflect(p, supportLevels[0], '提前想好规则'), /验收/);
+  accept(p);
+  for (const bad of ['', '未知', undefined])
+    assert.throws(() => reflect(p, bad, '先验证规则'), /帮助/);
+  assert.throws(() => reflect(p, supportLevels[0], '   '), /做法/);
+  assert.equal(v.reflection, undefined);
+  assert.match(practiceQuestion(v), /规则/);
+  reflect(p, supportLevels[0], '  先验证规则  ');
+  assert.equal(v.reflection.takeaway, '先验证规则');
+  assert.match(practiceNext(p, v), /保留项/);
+  reflect(p, supportLevels[1], '有人提醒我考虑负数');
+  assert.match(practiceNext(p, v), /提示/);
+  reflect(p, supportLevels[2], '请人帮我设计了测试');
+  assert.match(practiceNext(p, v), /自己重做/);
+  revision(p);
+  assert.throws(() => reflect(p, supportLevels[0], '不能覆盖旧版复盘'), /验收/);
+  assert.equal(v.reflection.support, supportLevels[2]);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '外部 AI · 手动导入');
+  accept(p);
+  assert.match(practiceQuestion(p.versions[1]), /保留/);
+  assert.match(practiceNext(p, p.versions[1]), /换个题目/);
+});
+
+test('已有的独立项目连续改版仍属第三课，切换版本会切换试用和复盘', () => {
+  const p = independent(other);
+  accept(p);
+  const original = p.versions[0];
+  assert.match(practiceQuestion(original), /新题目/);
+  original.trial = { outcome: trialOutcomes[1], observation: 'private-trial-note' };
+  reflect(p, supportLevels[0], 'private-review');
+  assert.match(practiceNext(p, original), /再让别人试/);
+  for (const step of ['暂停', '继续']) {
+    revision(p);
+    assert.equal(lessonName(p), '独立项目改版');
+    changeNext(p, `保留计时，增加${step}`, `点击${step}能生效`);
+    const hint = coachPrompt(p).prompt;
+    assert.match(hint, /独立项目改版/);
+    assert.doesNotMatch(hint + buildPrompt(p).prompt, /private-/);
+    addVersion(p, page(`<button>${step}</button>`), '平台模型');
+    accept(p);
+    const current = p.versions[p.current];
+    assert.equal(current.reflection, undefined);
+    assert.equal(current.trial, undefined);
+    assert.match(practiceNext(p, current), /别人/);
+  }
+  p.versions[2].trial = { outcome: trialOutcomes[0], observation: 'private-new-trial' };
+  reflect(p, supportLevels[1], 'private-new-review');
+  const saved = JSON.parse(JSON.stringify(p));
+  assert.deepEqual(saved.versions.map((v) => v.mode), [3, 2, 2]);
+  for (const i of [2, 0, 1, 2]) {
+    restore(saved, i);
+    assert.equal(independentProject(saved), true);
+    assert.equal(lessonName(saved), i ? '独立项目改版' : '独立做新项目');
+    assert.deepEqual(saved.versions[i], p.versions[i]);
+    assert.match(practiceReport([saved]), new RegExp(`第 ${i + 1} 版（当前）`));
+  }
+  assert.equal(progress([saved]), 0);
+});
+
+test('练习摘要仅输出固定分类和计数，区分示范、手动导入和模型返回', () => {
+  const sample = guided(true);
+  accept(sample);
+  reflect(sample, supportLevels[0], 'private-sample');
+  assert.match(practiceQuestion(sample.versions[0]), /示范/);
+  assert.match(practiceNext(sample, sample.versions[0]), /验收/);
+  const p = independent(other);
+  p.share = { secret: 'private-share' };
+  p.hints = [{ text: 'private-question', source: 'private-provider' }];
+  const v = p.versions[0];
+  v.source = 'private-model-name';
+  accept(p);
+  v.reflection = { support: 'private-bad-value', takeaway: 'private-takeaway' };
+  v.trial = { outcome: 'private-bad-outcome', observation: 'private-observation' };
+  const text = practiceReport([sample, guided(), p, project('private-idea')]);
+  assert.match(text, /预制示范 · 自测通过[\s\S]+示范验收自评 · 自己完成/);
+  assert.match(text, /手动导入 · 待验收/);
+  assert.match(text, /收到教练追问 1 次/);
+  assert.match(text, /模型返回 · 自测通过/);
+  assert.match(text, /开发过程自评 · 未记录\n  他人试用 · 未记录/);
+  assert.match(text, /尚无可试用的版本/);
+  assert.doesNotMatch(text, /private-|<button|阅读|实测符合|记一笔 5 元/i);
+  delete v.source;
+  assert.match(practiceReport([p]), /来源未记录/);
 });

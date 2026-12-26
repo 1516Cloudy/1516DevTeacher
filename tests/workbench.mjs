@@ -17,7 +17,7 @@ const chrome =
     '/usr/bin/chromium-browser',
   ].find(existsSync);
 
-// Exercise the actual UI and sandbox using a fresh profile. The two manual
+// Exercise the actual UI and sandbox using a fresh profile. The manual
 // imports are local fixtures. No model, shared data or credentials are needed.
 async function exercise(playback) {
   const $ = (selector) => document.querySelector(selector);
@@ -68,13 +68,63 @@ async function exercise(playback) {
       return false;
     }, '未能通过验收');
   }
-  async function home(expected) {
+  async function home(completed) {
     await click('home');
+    const track = [...document.querySelectorAll('.track li')];
     check(
-      document.querySelectorAll('.track li').length === 3 &&
-        document.querySelectorAll('.track .passed').length === expected,
-      `课程进度应为 ${expected}`,
+      track.length === 3 &&
+        track[0].textContent.includes('示范已验收') &&
+        !track[0].textContent.includes('✓'),
+      '首页应始终单独标记示范验收',
     );
+    check(
+      track.every(
+        (el, i) =>
+          el.classList.contains('passed') === (i > 0 && i <= completed) &&
+          el.classList.contains('now') === (i === completed + 1),
+      ),
+      `示范不计通过，应另有 ${completed} 课通过并提示下一课`,
+    );
+  }
+  async function record({ outcome, observation, support, takeaway }) {
+    await click('trial');
+    check(!$('#outcome').value && !$('#observation').value, '新版本不应预填试用结果或观察');
+    fill('observation', observation);
+    await click('saveTrial');
+    check($('#issue').textContent && $('#modal').open, '不可默认填报他人已完成');
+    fill('outcome', outcome);
+    await click('saveTrial');
+    check(!$('#modal').open, '试用记录未保存');
+    await click('reflect');
+    check(!$('#support').value && !$('#takeaway').value, '新版本不应预填开发自评或复盘');
+    fill('takeaway', takeaway);
+    await click('saveReflection');
+    check($('#issue').textContent && $('#modal').open, '必须自行选择实际获得的帮助');
+    fill('support', support);
+    fill('takeaway', '  ');
+    await click('saveReflection');
+    check($('#issue').textContent && $('#modal').open, '复盘必须写出自己的做法');
+    fill('takeaway', takeaway);
+    await click('saveReflection');
+    check(!$('#modal').open, '复盘未保存');
+  }
+  async function checkExport(preview) {
+    // Read the exact download payload without writing a file to the user's computer.
+    const create = URL.createObjectURL;
+    const clickLink = HTMLAnchorElement.prototype.click;
+    let payload;
+    try {
+      URL.createObjectURL = (blob) => {
+        payload = blob;
+        return create.call(URL, blob);
+      };
+      HTMLAnchorElement.prototype.click = () => {};
+      await click('exportReport');
+      check(payload && (await payload.text()) === preview, '下载的练习摘要与预览不一致');
+    } finally {
+      URL.createObjectURL = create;
+      HTMLAnchorElement.prototype.click = clickLink;
+    }
   }
   async function answer(html) {
     fill('incoming', html);
@@ -87,12 +137,9 @@ async function exercise(playback) {
   await click('replay');
   await accept(3, '记账本示范已载入，核对三项要求');
   await home(0);
-  check(
-    $('.track li').textContent.includes('示范已验收') && $('.track li:nth-child(2).now'),
-    '示范验收后应提示改版，不能冒充真实生成',
-  );
   await click('open');
   await click('change');
+  check($('.lesson').textContent.includes('记账本示范已载入，核对三项要求'), '改版时缺少上次实测');
   const modify = '增加一键清空按钮，保留原有的记账和合计功能。';
   const test = '点击清空后，记录清空且合计归零';
   fill('command', modify);
@@ -101,7 +148,8 @@ async function exercise(playback) {
   await click('build');
   const outgoing = $('#outgoing')?.value;
   check(
-    [modify, test, playback].every((part) => outgoing?.includes(part)),
+    [modify, test, playback].every((part) => outgoing?.includes(part)) &&
+      !outgoing.includes('记账本示范已载入，核对三项要求'),
     '改版指令缺少历史源码或新增要求',
   );
   const changed = playback.replace(
@@ -110,8 +158,7 @@ async function exercise(playback) {
   );
   await answer(changed);
   await accept(4, '检查原来的三项功能和新增清空操作');
-  await home(2);
-  check($('.track li').textContent.includes('示范已验收'), '应保留第一版的示范标记');
+  await home(1);
 
   check(button('create').textContent.includes('独立做新项目'), '改版后应默认进入独立开发');
   fill('idea', '做一个随手计数器，给运动次数计数');
@@ -123,6 +170,7 @@ async function exercise(playback) {
   fill('checks', '打开时是零\n点两下显示二');
   await click('planNext');
   fill('command', '加一个计数按钮，初始显示零，点击数字增加一');
+  check(!$('#promptReview'), '独立练习不应套用第一课的指令讲解');
   await click('build');
   check(!$('#outgoing').value.includes(playback), '独立项目误带上一个项目的源码');
   fill('incoming', changed);
@@ -146,18 +194,126 @@ async function exercise(playback) {
   await click('build');
   await answer(counter);
   await accept(2, '初始为零，点击两次显示二');
-  await click('trial');
-  await click('saveTrial');
-  check($('#issue').textContent && $('#modal').open, '不可默认填报他人已完成');
-  $('#outcome').value = '提示后完成';
-  fill('observation', '帮忙找到计数按钮后能自己完成。');
-  await click('saveTrial');
-  await click('notes');
-  check($('#modal').textContent.includes('帮忙找到计数按钮'), '笔记缺少试用观察');
-  await click('close');
-  await home(3);
-  check($('.next').textContent.includes('提示后完成'), '自测和他人试用结果应分开');
+  const repaired = {
+    outcome: '提示后完成',
+    observation: '帮忙找到计数按钮后能自己完成。',
+    support: '有人替我完成了部分步骤',
+    takeaway: '同伴帮我写出了复现问题的操作。',
+  };
+  const revised = {
+    outcome: '独立完成',
+    observation: '顺利计数两次，随后清零。',
+    support: '自己完成',
+    takeaway: '先想好清零后的结果，再加回归检查。',
+  };
+  await record(repaired);
+  await home(2);
+  check($('.next').textContent.includes(repaired.outcome), '自测和他人试用结果应分开');
   check(document.querySelectorAll('.shelf .project').length === 2, '未保留两个项目');
+  await click('openCurrent');
+  await click('change');
+  check($('.lesson').textContent.includes(repaired.observation), '改版时应在本机提示上次试用观察');
+  const revision = '保留原来的计数功能，增加归零按钮。';
+  const reset = '点两次计数再归零，显示零';
+  fill('command', revision);
+  fill('newCheck', reset);
+  await click('changeNext');
+  await click('back');
+  check($('#newCheck')?.value === reset, '独立项目改版应能返回修改验收要求');
+  await click('changeNext');
+  await click('build');
+  const prompt = $('#outgoing').value;
+  check(
+    [counter, revision, reset].every((s) => prompt.includes(s)),
+    '独立项目改版缺少源码、指令或检查',
+  );
+  check(
+    !prompt.includes(repaired.observation) && !prompt.includes(repaired.takeaway),
+    '改版指令泄露笔记',
+  );
+  const resetButton = `<button onclick="document.querySelector('button').textContent=0">归零</button>`;
+  await answer(counter.replace('</body>', resetButton + '</body>'));
+  await accept(3, '再计数后归零正常');
+  await home(2);
+  check(
+    $('.next').textContent.includes('第 3 版') &&
+      $('.next').textContent.includes('请让别人试用') &&
+      !$('.next').textContent.includes(repaired.outcome),
+    '独立项目改版后首页应提示试用当前版本',
+  );
+  await click('openCurrent');
+  await record(revised);
+  await click('notes');
+  const notes = [...document.querySelectorAll('#modal details')].map((el) => el.textContent);
+  check(notes.length === 3 && notes[2].includes('独立项目改版'), '独立项目改版分类有误');
+  for (const [i, entry] of [
+    [1, repaired],
+    [2, revised],
+  ]) {
+    for (const field of [
+      `开发过程自评 · ${entry.support}`,
+      entry.takeaway,
+      `他人试用 · ${entry.outcome}`,
+      entry.observation,
+    ]) {
+      check(
+        notes.every((text, j) => text.includes(field) === (i === j)),
+        `第 ${i + 1} 版笔记混入其他版本`,
+      );
+    }
+  }
+  await click('close');
+  for (const [i, entry] of [
+    [1, repaired],
+    [2, revised],
+  ]) {
+    await click('versions');
+    $(`[data-do="restore"][data-i="${i}"]`).click();
+    await tick();
+    await click('reflect');
+    check(
+      $('#support').value === entry.support && $('#takeaway').value === entry.takeaway,
+      '恢复后复盘错版',
+    );
+    await click('close');
+    await home(2);
+    check($('.next').textContent.includes(entry.outcome), '恢复后首页试用结果错版');
+    if (i === 1) await click('openCurrent');
+  }
+  await click('report');
+  const summary = $('#modal pre').textContent;
+  for (const category of [
+    '跟练项目',
+    '预制示范 · 自测通过 · 3 项检查',
+    '示范验收自评 · 未记录',
+    '自己指挥 AI 改版 · 手动导入 · 自测通过 · 4 项检查',
+    '独立项目',
+    '独立做新项目 · 手动导入 · 发现问题 · 2 项检查',
+    '独立做新项目 · 手动导入 · 自测通过 · 2 项检查',
+    '第 3 版（当前） · 独立项目改版 · 手动导入 · 自测通过 · 3 项检查',
+    ...[repaired, revised].map((v) => `开发过程自评 · ${v.support}\n  他人试用 · ${v.outcome}`),
+  ])
+    check(summary.includes(category), `练习摘要缺少分类 ${category}`);
+  for (const privateText of [
+    '随手计数器',
+    '运动计数',
+    '按一次加一',
+    '初始为零',
+    '再计数后归零正常',
+    'onclick',
+    modify,
+    test,
+    feedback,
+    revision,
+    reset,
+    repaired.observation,
+    repaired.takeaway,
+    revised.observation,
+    revised.takeaway,
+  ])
+    check(!summary.includes(privateText), '练习摘要泄露自由填写的内容或源码');
+  await checkExport(summary);
+  await click('close');
   await click('guided');
   fill('idea', '想在面试时控制每道题的时间');
   await click('create');
@@ -168,7 +324,7 @@ async function exercise(playback) {
   await click('walkNext');
   fill('guide-rule', '超过一分钟提醒');
   await click('close');
-  await home(3);
+  await home(2);
   await click('open');
   await click('walk');
   check($('#guide-rule')?.value === '超过一分钟提醒', '分步回答应能中途保存');
@@ -184,7 +340,15 @@ async function exercise(playback) {
     $('#command').value.includes('超过一分钟提醒') && $('#command').value.includes('61 秒'),
     '开发指令缺少学员的规则或测试',
   );
-  await home(3);
+  $('#promptReview summary').click();
+  const review = $('#promptReview').innerText;
+  check(
+    ['帮助练习面试', '超过一分钟提醒', '关闭后不保留', '开始后两秒', '61 秒'].every((v) =>
+      review.includes(v),
+    ),
+    '第一课应当用学员自己的决定逐项解释开发指令',
+  );
+  await home(2);
   const key = '1516:teacher:projects:v2';
   const projects = JSON.parse(localStorage.getItem(key));
   projects[0].title = '另一个标签页保存的标题';
