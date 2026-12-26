@@ -87,6 +87,10 @@ async function exercise(playback) {
   await click('replay');
   await accept(3, '记账本示范已载入，核对三项要求');
   await home(0);
+  check(
+    $('.track li').textContent.includes('示范已验收') && $('.track li:nth-child(2).now'),
+    '示范验收后应提示改版，不能冒充真实生成',
+  );
   await click('open');
   await click('change');
   const modify = '增加一键清空按钮，保留原有的记账和合计功能。';
@@ -107,11 +111,12 @@ async function exercise(playback) {
   await answer(changed);
   await accept(4, '检查原来的三项功能和新增清空操作');
   await home(2);
+  check($('.track li').textContent.includes('示范已验收'), '应保留第一版的示范标记');
 
   check(button('create').textContent.includes('独立做新项目'), '改版后应默认进入独立开发');
   fill('idea', '做一个随手计数器，给运动次数计数');
   await click('create');
-  check(!$('#steps').value && !$('#checks').value, '独立练习不应预填步骤或验收项');
+  check(!$('#steps').value && !$('#checks').value && !button('walk'), '独立练习不应预填步骤或验收项');
   fill('title', '运动计数');
   fill('first', '显示次数，按按钮累加');
   fill('steps', '显示零次\n按一次加一');
@@ -134,8 +139,45 @@ async function exercise(playback) {
   await click('build');
   await answer(counter);
   await accept(2, '初始为零，点击两次显示二');
+  await click('trial');
+  await click('saveTrial');
+  check($('#issue').textContent && $('#modal').open, '不可默认填报他人已完成');
+  $('#outcome').value = '提示后完成';
+  fill('observation', '帮忙找到计数按钮后能自己完成。');
+  await click('saveTrial');
+  await click('notes');
+  check($('#modal').textContent.includes('帮忙找到计数按钮'), '笔记缺少试用观察');
+  await click('close');
   await home(3);
+  check($('.next').textContent.includes('提示后完成'), '自测和他人试用结果应分开');
   check(document.querySelectorAll('.shelf .project').length === 2, '未保留两个项目');
+  await click('guided');
+  fill('idea', '想在面试时控制每道题的时间');
+  await click('create');
+  await click('walk');
+  fill('guide-scope', '帮助练习面试');
+  fill('guide-action', '按下开始按钮');
+  fill('guide-result', '显示经过的秒数');
+  await click('walkNext');
+  fill('guide-rule', '超过一分钟提醒');
+  await click('close');
+  await home(3);
+  await click('open');
+  await click('walk');
+  check($('#guide-rule')?.value === '超过一分钟提醒', '分步回答应能中途保存');
+  await click('walkNext');
+  fill('guide-storage', '关闭后不保留');
+  await click('walkNext');
+  fill('guide-normal', '开始后两秒显示 2');
+  fill('guide-edge', '经过 61 秒时出现提醒');
+  await click('walkNext');
+  check(!$('#modal').open && $('#steps').value.includes('关闭后不保留'), '需求方案缺少数据决定');
+  await click('planNext');
+  check(
+    $('#command').value.includes('超过一分钟提醒') && $('#command').value.includes('61 秒'),
+    '开发指令缺少学员的规则或测试',
+  );
+  await home(3);
   const key = '1516:teacher:projects:v2';
   const projects = JSON.parse(localStorage.getItem(key));
   projects[0].title = '另一个标签页保存的标题';

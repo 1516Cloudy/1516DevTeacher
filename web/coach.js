@@ -2,6 +2,8 @@ import { mount, standalone } from './preview.js';
 import {
   lessons,
   examples,
+  walkthrough,
+  guidedPlan,
   lines,
   project,
   progress,
@@ -156,17 +158,29 @@ function home(independent = progress(projects) >= 2) {
   stop?.();
   header();
   const n = progress(projects);
+  const firstVersions = projects.flatMap((x) => x.versions.filter((v) => v.passed && v.mode === 1));
+  const demoOnly = firstVersions.length > 0 && firstVersions.every((v) => v.replay);
+  const nextLesson = demoOnly && !n ? 1 : n;
+  const summary = [
+    demoOnly ? '示范已验收 · 练过如何测试' : '学会说明白想法和验收办法',
+    '写出改动要求，试一次新旧功能',
+    '换个题目，从零安排整个项目',
+  ];
   const track = lessons
     .map(
       (name, i) =>
-        `<li class="${n > i ? 'passed' : n === i ? 'now' : ''}"><span>${n > i ? '✓' : `0${i + 1}`}</span><div><strong>${name}</strong><small>${['学会说明白想法和验收办法', '写出改动要求，试一次新旧功能', '换个题目，从零安排整个项目'][i]}</small></div></li>`,
+        `<li class="${n > i ? 'passed' : nextLesson === i ? 'now' : ''}"><span>${n > i ? '✓' : `0${i + 1}`}</span><div><strong>${name}</strong><small>${summary[i]}</small></div></li>`,
     )
     .join('');
   const next = [...projects]
     .sort((a, b) => b.edited - a.edited)
     .find((x) => x.versions.some((v) => v.passed && v.mode === 1));
+  const trial = projects
+    .flatMap((x) => x.versions)
+    .filter((v) => v.mode === 3 && v.passed)
+    .sort((a, b) => b.accepted - a.accepted)[0]?.trial;
   main.innerHTML = `<div class="home"><section class="intro"><div class="overline">${independent ? '独立练习 · 新题目' : '项目工作台'}</div><h1>${independent ? '这次，你来带着 AI 做。' : '你想做一个什么软件？'}</h1><p>${independent ? '选一个不同的用途，自己设计步骤、指挥模型并验收。遇到困难仍然可以求助。' : '教练带你拆需求、给 AI 下指令，再亲手试用和改进第一版。'}</p></section>
-  ${next && n <= 1 && !independent ? `<div class="next">${n === 0 ? '你已经试过示范了，下一步接入模型自己改。' : '第一版已完成，接下来自己写指令。'}${btn('continue', next.stage === 'done' ? '继续改版 →' : '继续上次练习 →', 'primary', `data-id="${esc(next.id)}"`)}</div>` : ''}
+  ${next && n <= 1 && !independent ? `<div class="next">${demoOnly ? '示范已验收。现在自己写修改指令，让 AI 改出新版本。' : '第一版已完成，接下来自己写指令。'}${btn('continue', next.stage === 'done' ? '继续改版 →' : '继续上次练习 →', 'primary', `data-id="${esc(next.id)}"`)}</div>` : ''}
   <section class="composer"><textarea aria-label="你的软件想法" placeholder="${independent ? '说说这个新项目想解决什么问题…' : '比如，我想给自己做一个随手记账本，看看一共花了多少钱。'}" id="idea" maxlength="800" rows="3"></textarea><div class="row"><small>先做一个人用的小工具，记录保存在本机</small>${btn('create', independent ? '独立做新项目 →' : '开始做项目 →', 'primary')}</div></section>
   ${
     independent
@@ -178,13 +192,77 @@ function home(independent = progress(projects) >= 2) {
   }
   ${!independent && provider === 'manual' ? '<p class="method">记账本有免密钥示范。做自己的项目时，可以连接大模型，或复制指令给常用的 AI。</p>' : ''}
   ${n >= 2 && !independent ? `<div class="next">试着换一个题目，独立指挥模型。${btn('independent', '独立做新项目 →', 'light')}</div>` : ''}
-  ${n === 3 ? '<div class="next">三次自测已完成。请让另一个人独立试用新作品，看看他能否完成核心操作。</div>' : ''}
+  ${n === 3 ? `<div class="next">三次自测已完成。${trial ? `最近一次独立开发的试用记录为「${esc(trial.outcome)}」。${trial.outcome === trialOutcomes[0] ? '把这次的做法记下来，下次可以直接从新想法开始。' : '回到项目，针对卡住的操作再改一版。'}` : '请让另一个人独立试用新作品，看看他能否完成核心操作。'}</div>` : ''}
   ${projectList()}<ol class="track">${track}</ol>
   <footer><span>请只用虚构数据练习，勿提交隐私和密钥。</span><a href="./legacy">旧版售后回访工具</a></footer></div>`;
   window.scrollTo(0, 0);
 }
 function intro(text, reason) {
   return `<div class="coach"><img src="./devteacher.svg" width="34" height="34" alt=""><div><h2>${esc(text)}</h2><p>${esc(reason)}</p></div></div>`;
+}
+function canWalk() {
+  return (
+    p.mode === 1 &&
+    p.stage === 'plan' &&
+    !p.planSource &&
+    ![p.steps, p.checks, p.answer, p.priorDecisions].some((s) => s?.trim())
+  );
+}
+function walk(index) {
+  if (!canWalk() || !walkthrough[index]) throw Error('请在空白的第一版草稿里使用分步引导。');
+  const draft = (p.guideDraft ??= { scope: p.first });
+  draft.index = index;
+  save();
+  const { title, why, fields } = walkthrough[index];
+  const last = index === walkthrough.length - 1;
+  popup(
+    `${index + 1} / ${walkthrough.length}　${title}`,
+    `<blockquote>${esc(p.idea)}</blockquote><p>${esc(why)}</p>` +
+      (index === 3 ? `<div class="hint">你定的规则：${esc(draft.rule)}</div>` : '') +
+      fields
+        .map(([id, label, hint]) =>
+          field(label, 'guide-' + id, draft[id], hint, 2, id === 'scope' ? 800 : 300),
+        )
+        .join('') +
+      actions(
+        btn('walkNext', last ? '整理成我的开发方案' : '下一步 →', 'primary'),
+        index ? btn('walkBack', '上一步', 'quiet') : '',
+      ) +
+      '<small>回答保存在本机。整理完还可以修改，确认后再交给 AI。</small>',
+  );
+}
+function walkNext() {
+  const draft = p.guideDraft;
+  for (const [id] of walkthrough[draft.index].fields) draft[id] = requireValue('guide-' + id);
+  if (draft.index < walkthrough.length - 1) return walk(draft.index + 1);
+  Object.assign(p, guidedPlan(draft));
+  delete p.guideDraft;
+  render();
+  $('#title').scrollIntoView({ block: 'center' });
+  tell('已用你的回答整理好方案。读一遍，再看看怎么告诉 AI。');
+}
+const trialOutcomes = ['独立完成', '提示后完成', '未完成'];
+function trialNote(v) {
+  return v.trial ? `他人试用 · ${v.trial.outcome}\n${v.trial.observation}` : '';
+}
+function trialPanel(v) {
+  popup(
+    '记录他人试用',
+    `<p>把作品交给另一人，只说要完成的任务。先别教他怎么点，观察他在哪里犹豫、最终做到了什么。</p>
+     <label>试用者完成任务了吗？<select id="outcome"><option value="">请选择实际结果</option>${trialOutcomes
+       .map((s) => `<option${s === v.trial?.outcome ? ' selected' : ''}>${s}</option>`)
+       .join('')}</select></label>` +
+      field(
+        '他试了什么？哪里需要改进？',
+        'observation',
+        v.trial?.observation,
+        '只写过程和结果，不写姓名或其他个人信息',
+        4,
+        800,
+      ) +
+      actions(btn('saveTrial', '保存到这一版的笔记', 'primary')) +
+      '<small>这是你自己的观察记录，只保存在本机，不会发送给模型或随作品分享。</small>',
+  );
 }
 function tips() {
   const text = p.command.trim(),
@@ -218,10 +296,13 @@ function lesson() {
       intro(
         guided ? '先做一件能从头用到尾的事' : '你来定第一版的范围',
         guided
-          ? '写清谁来用、点什么、最后看到什么。让 AI 帮你追问，也可以先自己填。'
+          ? '想清楚给谁用、点哪里、做完看到什么。先定下规则，再让 AI 写程序。'
           : '自己决定做哪些部分，至少写两步和两项不同的验收办法。',
       ) +
       `<blockquote>${esc(p.idea)}</blockquote>` +
+      (canWalk()
+        ? `<div class="hint" id="walkGuide">从界面、规则、数据到验收，每次想清楚一部分。无需连接模型。${btn('walk', p.guideDraft ? '继续分步引导 →' : '教练带我一步步想 →', 'light')}</div>`
+        : '') +
       (guided
         ? `<div class="guide">${p.idea === examples[0].idea && !p.planSource ? '<p class="hint">先读下面三个步骤。想免密钥练习，可以保留这份示例，在页面下方点「看看怎么告诉 AI」，接着载入示范。</p>' : ''}${btn('ask', p.first ? '请 AI 重新拆解需求' : '请 AI 帮我拆解需求', p.first ? 'quiet' : 'light')}<small>${p.first ? '重新拆解会替换草稿里的范围、步骤和验收办法。' : '想不清从哪一步开始？请 AI 帮你列出草稿，再由你做决定。'}</small></div><h3>一　定下第一版</h3>`
         : '') +
@@ -327,6 +408,9 @@ function lesson() {
       `<blockquote>${esc(v.observed)}</blockquote>` +
       actions(btn('download', '下载可运行 HTML', 'primary'), btn('share', '发布试用链接', 'light')) +
       `<p class="hint">下载和发布只包含程序。每位使用者的数据独立保存在自己的浏览器里。${demo ? '试用链接有效期为 24 小时。' : ''}</p>` +
+      (v.mode === 3
+        ? `${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}${btn('trial', v.trial ? '修改试用记录' : '记录他人试用', 'light')}`
+        : '') +
       actions(
         btn(
           'change',
@@ -436,6 +520,7 @@ function applyAnswer(type, text, source) {
       p.answer = '';
     }
     Object.assign(p, plan);
+    delete p.guideDraft;
     p.planSource = source;
   } else {
     const sourceHtml = readHtml(text);
@@ -505,7 +590,7 @@ async function invoke(type) {
 function notes() {
   popup(
     '开发笔记',
-    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessons[h.mode - 1] + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessons[v.mode - 1])} · ${v.passed ? '已验收' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(v.observed || '还没记录试用结果')}</p></details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
+    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessons[h.mode - 1] + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessons[v.mode - 1])} · ${v.passed ? '已验收' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(v.observed || '还没记录试用结果')}</p>${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
   );
 }
 function versions() {
@@ -680,6 +765,22 @@ async function action(op, b) {
   }
   const v = active();
   switch (op) {
+    case 'walk':
+      return walk(p.guideDraft?.index || 0);
+    case 'walkNext':
+      return walkNext();
+    case 'walkBack':
+      return walk(p.guideDraft.index - 1);
+    case 'trial':
+      if (v?.passed && v.mode === 3) return trialPanel(v);
+      return;
+    case 'saveTrial': {
+      const outcome = requireValue('outcome');
+      if (!v?.passed || v.mode !== 3 || !trialOutcomes.includes(outcome))
+        throw Error('请先选择试用结果。');
+      v.trial = { outcome, observation: requireValue('observation') };
+      break;
+    }
     case 'planNext':
       for (const f of ['title', 'first', 'steps', 'checks']) p[f] = requireValue(f);
       if (p.mode === 1) p.answer = requireValue('answer');
@@ -784,7 +885,7 @@ async function action(op, b) {
           ...(p.hints || []).map((h) => lessons[h.mode - 1] + ' · 教练追问\n' + h.text),
           ...p.versions.map(
             (x, j) =>
-              `第 ${j + 1} 版 · ${x.source}\n${x.command}\n验收要求\n${x.checks.join('\n')}\n实测\n${x.observed || '待试用'}`,
+              `第 ${j + 1} 版 · ${x.source}\n${x.command}\n验收要求\n${x.checks.join('\n')}\n实测\n${x.observed || '待试用'}${x.trial ? '\n' + trialNote(x) : ''}`,
           ),
         ].join('\n\n'),
         'text/plain',
@@ -855,6 +956,11 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   if (!p) return;
   const { id, value } = e.target;
+  if (id.startsWith('guide-') && p.guideDraft) {
+    p.guideDraft[id.slice(6)] = value;
+    save();
+    return;
+  }
   if (
     ['title', 'first', 'steps', 'answer', 'priorDecisions', 'checks', 'command', 'newCheck'].includes(id)
   )
@@ -867,6 +973,7 @@ document.addEventListener('input', (e) => {
     else sheet.textContent = value;
   }
   if ($('#tips')) $('#tips').textContent = tips();
+  if ($('#walkGuide')) $('#walkGuide').hidden = !canWalk();
   if (id === 'command' && $('[data-do=replay]')) $('[data-do=replay]').disabled = !canReplay();
   save();
 });

@@ -11,6 +11,7 @@ const {
   changeNext,
   demonstration,
   examples,
+  guidedPlan,
   lines,
   pass,
   planPrompt,
@@ -20,6 +21,7 @@ const {
   readPlan,
   restore,
   revision,
+  walkthrough,
 } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
 
 const page = (body) => `<!doctype html><html><body>${body}</body></html>`;
@@ -56,6 +58,29 @@ test('引导课提供样例，独立开发从空白方案开始', () => {
   assert.notEqual(blank.id, p.id);
   for (const field of ['first', 'answer', 'steps', 'checks', 'command']) assert.equal(blank[field], '');
   assert.deepEqual(lines(' 第一项\r\n\n 第二项  '), ['第一项', '第二项']);
+});
+
+test('分步引导只使用学员给出的界面、规则、保存和测试决定', () => {
+  const draft = {
+    scope: '帮我练习面试',
+    action: '输入一道问题\n按开始',
+    rule: '超过一分钟就提醒',
+    storage: '关闭页面后不保存之前的问题',
+    result: '在问题上方显示时间',
+    normal: '开始五秒后显示 5 秒',
+    edge: '到一分钟时出现提醒',
+  };
+  const plan = guidedPlan(draft);
+  assert.equal(plan.answer, draft.rule);
+  assert.deepEqual(lines(plan.steps), ['输入一道问题 按开始', draft.storage, draft.result]);
+  assert.deepEqual(lines(plan.checks), [draft.normal, draft.edge]);
+  for (const { fields } of walkthrough)
+    for (const [k] of fields) assert.throws(() => guidedPlan({ ...draft, [k]: '  ' }), /请先回答/);
+  assert.throws(() => guidedPlan({ ...draft, edge: draft.normal }), /第二种/);
+  const p = Object.assign(project('帮我计时'), plan);
+  const command = demonstration(p);
+  assert.ok(command.includes(draft.scope) && command.includes(draft.rule));
+  assert.ok(command.includes(draft.edge) && !command.includes('商品'));
 });
 
 test('需求追问带上用户补充，开发指令包含步骤、验收和学员自己的要求', () => {
@@ -271,9 +296,11 @@ test('教练只能看到当前草稿与检查项，追问不携带作品源码�
   p.command = modification;
   p.newCheck = extraCheck;
   p.share = { secret: 'private-publish-secret' };
+  p.versions[0].trial = { observation: 'private-trial-note' };
   const { system, prompt } = coachPrompt(p);
   assert.match(system, /不代写/);
   for (const part of [p.idea, p.command, p.newCheck]) assert.ok(prompt.includes(part));
   assert.ok(!prompt.includes(first));
-  assert.doesNotMatch(prompt, /private-publish-secret/);
+  assert.doesNotMatch(prompt, /private-publish-secret|private-trial-note/);
+  assert.doesNotMatch(buildPrompt(p).prompt, /private-publish-secret|private-trial-note/);
 });

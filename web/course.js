@@ -1,5 +1,57 @@
 // Teaching material and transitions are independent of the model provider and DOM.
 export const lessons = ['跟着做出软件', '自己指挥 AI 改版', '独立做新项目'];
+// Each question helps a first-time builder make a decision before sending any prompt.
+export const walkthrough = [
+  {
+    title: '界面和结果',
+    why: '先想一个人用完这个软件的过程。只选一件事，做到最后能看到结果。',
+    fields: [
+      ['scope', '第一版帮谁做成哪件事？', '比如，帮店主找出快卖完的商品'],
+      ['action', '他打开页面，先填什么、点哪里？', '比如，输入品名和剩余件数，点保存'],
+      ['result', '操作完，页面应该显示什么？', '比如，显示商品清单，突出需要补货的商品'],
+    ],
+  },
+  {
+    title: '判断规则',
+    why: '“快卖完了”有好几种理解。把界限说清，AI 才知道在两种情况下分别怎么做。',
+    fields: [['rule', '什么情况下，程序要做不同的处理？', '比如，少于 5 件提醒补货，正好 5 件不提醒']],
+  },
+  {
+    title: '数据保存',
+    why: '想象关掉页面再打开。记账本要找回记录，临时计算器可以从头开始。',
+    fields: [
+      ['storage', '哪些内容要在这台设备上保留？', '比如，保留每个商品的名称和剩余件数，或写明无需保存'],
+    ],
+  },
+  {
+    title: '亲手验证',
+    why: '先写下预期，等 AI 做完再动手。试一次正常操作，再试一个容易出错的情况。',
+    fields: [
+      ['normal', '正常操作时，你要怎么试，应该看到什么？', '比如，录入 4 件牛奶，看到补货提醒'],
+      ['edge', '换成刚好到界限或输错的情况呢？', '比如，把牛奶改为 5 件，提醒消失'],
+    ],
+  },
+];
+export function guidedPlan(draft) {
+  const answers = {};
+  for (const { fields } of walkthrough) {
+    for (const [id, label] of fields) {
+      const text = (draft[id] || '').trim().replace(/\s*\n\s*/g, ' ');
+      if (!text) throw Error(`请先回答「${label}」`);
+      answers[id] = text;
+    }
+  }
+  const { scope, action, rule, storage, result, normal, edge } = answers;
+  if (normal === edge) throw Error('请换一种操作，写下第二种情况的预期结果。');
+  if (action === result) throw Error('请分开描述怎么操作和操作后看到的结果。');
+  return {
+    first: scope,
+    question: walkthrough[1].fields[0][1],
+    answer: rule,
+    steps: [action, storage, result].join('\n'),
+    checks: [normal, edge].join('\n'),
+  };
+}
 export const examples = [
   {
     title: '随手记账本',
