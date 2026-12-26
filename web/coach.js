@@ -23,6 +23,10 @@ import {
   readHtml,
   revision,
   restore,
+  changeQuestion,
+  changeNote,
+  draftChanges,
+  vagueCheck,
   changeNext,
   addVersion,
   pass,
@@ -176,6 +180,7 @@ function independentStatus() {
   return `<div class="next"><p>${esc(current.title)} · 第 ${current.current + 1} 版<br>${esc(text)}</p>${btn('openCurrent', '回到项目 →', 'light', `data-id="${esc(current.id)}"`)}</div>`;
 }
 function home(independent = progress(projects) >= 2) {
+  $('#toast').hidden = true;
   p = null;
   mode = independent ? 3 : 1;
   stop?.();
@@ -308,22 +313,47 @@ function trialPanel(v) {
   );
 }
 function tips() {
-  const text = p.command.trim(),
-    test = p.newCheck?.trim() || '';
-  if (!text) return '先写下你想改变的操作。教练会在这里提醒你还可以补充什么。';
-  if (text.length < 8 || /^(?:优化|改进|美化|完善)(一下)?[。！!]?$/.test(text))
-    return '把改动说得再具体一点。用户点了哪里，应该看到什么变化？';
-  if (!/保留|照旧|维持|仍|不变|不改|不动|别改|原有|之前|继续|不影响|不要|原来的/.test(text))
+  const question = changeQuestion(p.command);
+  if (question) return question;
+  const tests = [...Object.values(p.checkDraft || {}), ...lines(p.newCheck)];
+  if (tests.some(vagueCheck)) return '写下你会做的操作和预期结果。别人照着试，能看出哪里改对了吗？';
+  if (!/保留|照旧|维持|仍|不变|不改|不动|别改|原有|之前|继续|不影响|不要|原来的/.test(p.command))
     return '再想一想，哪些原有功能或数据必须保留？把它写进指令，避免 AI 顺手改掉。';
-  if (test.length < 6) return '接下来写一个能实际操作的例子，让别人也能判断新功能是否做对了。';
+  if (!tests.length)
+    return '改了原来的规则吗？改写受影响的检查。如果只是增加功能，就写一个新例子。';
   return '最后检查一下，换一个输入或碰到特殊情况时，结果还符合预期吗？';
+}
+function checkEditor(item, i) {
+  const editing = Object.hasOwn(p.checkDraft || {}, i);
+  const op = editing ? 'undoCheck' : 'editCheck';
+  const label = editing ? '撤销改写' : '改写这项';
+  return `${esc(item)} ${btn(op, label, 'quiet', `data-i="${i}" aria-label="${label}，第 ${i + 1} 项"`)}${
+    editing
+      ? field(
+          '这次应该看到什么？',
+          'editCheck-' + i,
+          p.checkDraft[i],
+          '写一条操作和新的预期结果',
+          2,
+          800,
+        )
+      : ''
+  }`;
 }
 const steps = ['需求和步骤', '指挥 AI', '试用验收', '交付'];
 function advice() {
   const entry = p.hints?.at(-1);
-  return `<div class="advice">${btn('hint', '请 AI 教练提一个问题', 'light')}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${entry?.stage === p.stage && entry.mode === p.mode ? `<blockquote>${esc(entry.text)}</blockquote>` : ''}</div>`;
+  const relevant = entry?.stage === p.stage && entry.mode === p.mode &&
+    (p.stage !== 'change' || entry.version === p.current);
+  return `<div class="advice">${btn('hint', '请 AI 教练提一个问题', 'light')}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${relevant ? `<blockquote>${esc(entry.text)}</blockquote>` : ''}</div>`;
 }
 function promptReview() {
+  if (p.mode === 2) {
+    const changes = draftChanges(p);
+    return `${changes.length ? `<blockquote>${esc(changeNote(changes))}</blockquote>` : ''}
+      <details open><summary>这次要通过的检查</summary>${bullets(lines(p.checks))}
+      <small>核对每一项，想想有没有两项要求会让 AI 做出相反的结果。</small></details>`;
+  }
   if (p.mode !== 1 || p.fix)
     return `<details><summary>回看我的原话与任务</summary><p>${esc(p.idea)}</p>${bullets(lines(p.steps))}<h3>这次要通过的检查</h3>${bullets(lines(p.checks))}</details>`;
   return `<details id="promptReview"><summary>只把最初那句话发给 AI，会漏掉什么？</summary>
@@ -402,17 +432,27 @@ function lesson() {
   } else if (p.stage === 'change') {
     card =
       intro(
-        '你想让这个版本多做什么？',
-        '这次先自己写。说明改什么、保留什么，想好怎样验证。教练会根据你的草稿给提示。',
+        '这次想改什么？',
+        '先自己写指令，说明改什么、保留什么。再想一想，做同样的操作，哪些结果应该变？',
       ) +
       (v.trial
         ? `<blockquote>上次的试用观察，仅供你参考\n${esc(v.trial.observation)}</blockquote>`
         : '') +
-      field('我给 AI 的修改指令', 'command', p.command, '用自己的话说', 5, 4000) +
-      field('我会这样验证新功能', 'newCheck', p.newCheck, '操作和期望的结果', 2, 800) +
-      `<p id="tips" class="hint" aria-live="polite">${tips()}</p><details><summary>卡住了，给我一个提示</summary><p>挑一件现在还做不到的事。比如给记账本加总笔数，说明原来的记录怎么办，再举一组你能算清的数字。</p></details>` +
+      field('我给 AI 的修改指令', 'command', p.command, '用自己的话说', 3, 4000) +
+      `<p id="tips" class="hint" aria-live="polite">${tips()}</p>
+      <h3>上次的检查还适用吗？</h3><small>只改写结果会变的那一项。其余检查会保留，改完要再试一次。</small>
+      <ol class="items revisions">${v.checks.map((item, i) => `<li>${checkEditor(item, i)}</li>`).join('')}</ol>
+      <details><summary>上一次实际测出了什么？</summary><blockquote>${esc(v.observed)}</blockquote><p>先看当前的数据，再重做上次的操作。想想这次应该变化多少，哪些结果必须和原来一样。</p></details>` +
+      field(
+        '新增检查 · 只改写旧检查时可留空',
+        'newCheck',
+        p.newCheck,
+        '新增功能怎么试？每行一个例子，写清操作和预期结果',
+        2,
+        800,
+      ) +
+      `<details><summary>卡住了，给我一个提示</summary><p>给记账本加总笔数，可以多记一笔，看看笔数怎么变。如果改成允许负数退款，之前用来检查负数的例子应该怎样改？</p></details>` +
       advice() +
-      `<h3>还要复测旧功能</h3>${bullets(v.checks)}<details><summary>上一次实际测出了什么？</summary><blockquote>${esc(v.observed)}</blockquote><p>先看当前的数据，再重做上次的操作。想想这次应该变化多少，哪些结果必须和原来一样。</p></details>` +
       actions(
         btn('changeNext', '核对并交给 AI →', 'primary'),
         btn('cancelChange', '暂不修改', 'quiet'),
@@ -429,9 +469,9 @@ function lesson() {
             : '写清目标和限制，核对随指令一起发送的内容。',
       ) +
       promptReview() +
-      field('给大模型的指令 · 可以编辑', 'command', p.command, '由你来下达开发指令', 8, 8000) +
+      field('给大模型的指令 · 可以编辑', 'command', p.command, '由你来下达开发指令', p.mode === 2 ? 4 : 8, 8000) +
       (p.mode === 3 && !p.fix ? advice() : '') +
-      `<small>发送时会附上项目目标、步骤、验收要求${v ? '和当前源码' : ''}。${provider === 'manual' ? '复制给常用的 AI 后，把完整回答粘回来。' : '模型服务可能计费。'}</small>` +
+      `<small>发送时会附上项目目标、${p.mode === 2 ? '' : '步骤、'}验收要求${v ? '和当前源码' : ''}。${provider === 'manual' ? '复制给常用的 AI 后，把完整回答粘回来。' : '模型服务可能计费。'}</small>` +
       actions(
         btn('build', provider === 'manual' ? '复制指令并导入回答' : '交给 AI 开发 →', 'primary'),
         btn('context', '查看完整指令', 'quiet'),
@@ -525,6 +565,7 @@ function run(html, id) {
   });
 }
 function render() {
+  $('#toast').hidden = true;
   close();
   stop?.();
   save();
@@ -570,7 +611,7 @@ function applyAnswer(type, text, source) {
     const message = text?.trim();
     if (!message || message.length > 600 || /<html|```/i.test(message))
       throw Error('请让模型只给一个简短的追问。');
-    (p.hints ??= []).push({ text: message, source, mode: p.mode, stage: p.stage });
+    (p.hints ??= []).push({ text: message, source, mode: p.mode, stage: p.stage, version: p.current });
     close();
     save();
     $('.advice').outerHTML = advice();
@@ -661,7 +702,7 @@ function testResult(v) {
 function notes() {
   popup(
     '开发笔记',
-    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessonName(p, h) + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessonName(p, v))} · ${v.passed ? '已验收' : v.issue ? '发现问题' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(testResult(v))}</p>${v.reflection ? `<pre>${esc(reflectionNote(v))}</pre>` : ''}${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
+    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessonName(p, h) + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessonName(p, v))} · ${v.passed ? '已验收' : v.issue ? '发现问题' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${v.changes?.length ? `<blockquote>${esc(changeNote(v.changes))}</blockquote>` : ''}${bullets(v.checks)}<p>${esc(testResult(v))}</p>${v.reflection ? `<pre>${esc(reflectionNote(v))}</pre>` : ''}${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
   );
 }
 function versions() {
@@ -877,16 +918,26 @@ async function action(op, b) {
     case 'change':
       revision(p);
       break;
+    case 'editCheck':
+    case 'undoCheck': {
+      const row = b.closest('li');
+      if (op === 'editCheck') (p.checkDraft ??= {})[i] = '';
+      else delete p.checkDraft[i];
+      row.innerHTML = checkEditor(v.checks[i], i);
+      $('#tips').textContent = tips();
+      row.querySelector('textarea, [data-do=editCheck]').focus();
+      save();
+      return;
+    }
     case 'changeNext':
-      changeNext(p, requireValue('command'), requireValue('newCheck'));
+      changeNext(p, requireValue('command'), $('#newCheck').value);
       break;
     case 'cancelChange':
-      p.mode = v.mode;
-      p.command = v.command;
-      p.stage = 'done';
+      restore(p, p.current);
       break;
     case 'back':
       p.stage = p.fix ? 'test' : p.mode === 2 ? 'change' : 'plan';
+      if (p.stage === 'change') p.checks = v.checks.join('\n');
       break;
     case 'context':
       return manual('build', true);
@@ -896,10 +947,13 @@ async function action(op, b) {
       return manual('hint');
     case 'ask':
       return invoke('ask');
-    case 'build':
+    case 'build': {
       p.command = requireValue('command');
+      const question = p.mode === 2 && !p.fix && changeQuestion(p.command);
+      if (question) throw Error(question);
       save();
       return invoke('build');
+    }
     case 'manualask':
       return manual('ask');
     case 'manualbuild':
@@ -939,7 +993,7 @@ async function action(op, b) {
     case 'fix':
       p.fix = requireValue('feedback');
       v.issue = p.fix;
-      p.command = `请复现并修复这个问题，保留其他行为。\n${p.fix}\n${$('#error').value.trim()}\n修复后请重新检查原有验收要求。`;
+      p.command = `请复现并修复这个问题，保留其他行为。\n${p.fix}\n${$('#error').value.trim()}\n修复后请重新检查本次验收要求。`;
       p.stage = 'prompt';
       break;
     case 'versions':
@@ -973,6 +1027,7 @@ async function action(op, b) {
             [
               `第 ${j + 1} 版 · ${x.source}`,
               x.command,
+              changeNote(x.changes),
               '验收要求',
               ...x.checks,
               '实测',
@@ -1054,6 +1109,12 @@ document.addEventListener('input', (e) => {
   const { id, value } = e.target;
   if (id.startsWith('guide-') && p.guideDraft) {
     p.guideDraft[id.slice(6)] = value;
+    save();
+    return;
+  }
+  if (id.startsWith('editCheck-') && p.stage === 'change') {
+    p.checkDraft[id.slice(10)] = value;
+    $('#tips').textContent = tips();
     save();
     return;
   }

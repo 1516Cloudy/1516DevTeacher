@@ -208,6 +208,89 @@ test('改版保留旧验收要求和当前源码，新增检查项也要实际�
   assert.equal(progress([p]), 2);
 });
 
+test('改版会追问空泛草稿，也接受简短具体的操作和预期', () => {
+  const p = guided();
+  accept(p);
+  revision(p);
+  for (const text of ['帮我改好一点', '请优化一下。', '改进', '？']) {
+    assert.throws(() => changeNext(p, text, extraCheck), /操作|变化/);
+  }
+  for (const example of ['试一下', '测试。', '没问题', '看看', '正常']) {
+    assert.throws(() => changeNext(p, modification, example), /操作/);
+  }
+  assert.equal(p.stage, 'change');
+  changeNext(p, '加撤销', '撤销后少一笔');
+  assert.equal(lines(p.checks)[0], '撤销后少一笔');
+});
+
+test('旧检查不能改成空行、重复项或没有预期的占位文字', () => {
+  const p = guided();
+  accept(p);
+  revision(p);
+  const before = structuredClone(p.versions);
+  const checks = before[0].checks;
+  for (const draft of [
+    { 0: '' },
+    { 1: '试一下' },
+    { 2: '第一项\n第二项' },
+    { 0: checks[0] + '。' },
+    { 0: checks[1] },
+    { 0: extraCheck },
+    { 1: '退一元', 2: '退一元' },
+  ]) {
+    p.checkDraft = draft;
+    assert.throws(() => changeNext(p, modification, extraCheck));
+    assert.equal(p.stage, 'change');
+    assert.deepEqual(lines(p.checks), checks);
+    assert.deepEqual(p.versions, before);
+  }
+  p.checkDraft = { 1: '输入负数后提示确认退款', 2: '刷新仍显示退款记录' };
+  changeNext(p, '允许退款并提供撤销', extraCheck);
+  assert.deepEqual(lines(p.checks), [extraCheck, checks[0], ...Object.values(p.checkDraft)]);
+});
+
+test('改规则、修复、继续改版和回退分别使用当时的检查，不复活过时的描述', () => {
+  const p = project(examples[2].idea);
+  const [before, keep] = lines(p.checks);
+  const after = '输入 4 件和 5 件时都需要补货';
+  p.command = demonstration(p);
+  addVersion(p, page('<button>存数量</button>'), '模型');
+  accept(p);
+  const original = structuredClone(p.versions[0]);
+  revision(p);
+  p.checkDraft = { 0: after };
+  p.checks += '\n已撤销的检查';
+  const hint = coachPrompt(p).prompt;
+  assert.ok(hint.includes(before) && hint.includes(after) && hint.includes(keep));
+  assert.doesNotMatch(hint, /已撤销|存数量/);
+  changeNext(p, '正好 5 件也要提醒', '');
+  const saved = JSON.parse(JSON.stringify(p));
+  const prompt = buildPrompt(saved).prompt;
+  assert.ok(prompt.includes(before) && prompt.endsWith(after + '\n' + keep));
+  assert.ok(!prompt.includes(p.answer));
+  addVersion(saved, page('<button>显示数量</button>'), '模型');
+  assert.deepEqual(saved.versions[1].changes, [{ index: 0, before, after }]);
+  assert.deepEqual(saved.versions[1].checks, [after, keep]);
+  assert.equal(saved.checkDraft, undefined);
+  saved.fix = '修改后未更新提醒';
+  saved.command = saved.fix;
+  saved.stage = 'prompt';
+  const repair = buildPrompt(saved).prompt;
+  assert.ok(repair.includes(after) && !repair.includes(before));
+  addVersion(saved, page('<button>修改后刷新</button>'), '模型');
+  assert.equal(saved.versions[2].changes, undefined);
+  accept(saved);
+  revision(saved);
+  changeNext(saved, '加删除', '删除后商品消失');
+  const next = buildPrompt(saved).prompt;
+  assert.ok(next.includes(after) && !next.includes(before));
+  restore(saved, 0);
+  assert.equal(saved.newCheck, undefined);
+  assert.deepEqual(saved.versions[0], original);
+  assert.deepEqual(lines(saved.checks), [before, keep]);
+  assert.ok(!practiceReport([saved]).includes(after));
+});
+
 test('回退恢复原指令与验收状态，从选定版本继续修改，不覆盖历史', () => {
   const p = guided();
   accept(p);

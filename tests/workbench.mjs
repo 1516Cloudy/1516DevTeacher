@@ -43,8 +43,8 @@ async function exercise(playback) {
       await tick();
     }
   }
-  async function click(op) {
-    const el = button(op);
+  async function click(op, index) {
+    const el = index === undefined ? button(op) : $(`[data-do="${op}"][data-i="${index}"]`);
     check(el && !el.disabled, `按钮不可用 ${op}`);
     el.click();
     await tick(); // Let the UI finish its asynchronous event handler.
@@ -140,6 +140,10 @@ async function exercise(playback) {
   await click('open');
   await click('change');
   check($('.lesson').textContent.includes('记账本示范已载入，核对三项要求'), '改版时缺少上次实测');
+  fill('command', '帮我改好一点');
+  fill('newCheck', '试一下');
+  if (!button('changeNext').disabled) await click('changeNext');
+  check(button('changeNext') && !button('build'), '空泛的改动和验收办法不应进入开发');
   const modify = '增加一键清空按钮，保留原有的记账和合计功能。';
   const test = '点击清空后，记录清空且合计归零';
   fill('command', modify);
@@ -157,7 +161,74 @@ async function exercise(playback) {
     `<button onclick="localStorage.clear();renderRecords([]);calculateTotal([])">清空</button></body>`,
   );
   await answer(changed);
+  const checklist = () => [...document.querySelectorAll('.tests label')].map((el) => el.textContent);
+  const previous = checklist();
   await accept(4, '检查原来的三项功能和新增清空操作');
+  await home(1);
+
+  await click('open');
+  await click('change');
+  const confirmClear = '把清空改成先确认再删除，保留记账和合计功能。';
+  const replacement = '点击清空后先显示确认选项，合计保持不变，点确认后合计归零';
+  check(
+    previous[0] === test &&
+      previous.every((item, i) =>
+        $(`li button[data-do="editCheck"][data-i="${i}"]`)?.closest('li').textContent.includes(item),
+      ),
+    '每项旧检查都应能单独改写',
+  );
+  fill('command', confirmClear);
+  await click('editCheck', 0);
+  fill('editCheck-0', '这是要撤销的检查');
+  await click('undoCheck', 0);
+  check(!$('#editCheck-0')?.value && button('editCheck'), '撤销后应恢复原检查');
+  await click('editCheck', 0);
+  fill('editCheck-0', replacement);
+  check(!$('#newCheck').value, '改写旧检查不应自动添加新检查');
+  await click('changeNext');
+  await click('build');
+  const replacementPrompt = $('#outgoing').value;
+  check(
+    ['原检查', '新检查', test, replacement, confirmClear, changed].every((part) =>
+      replacementPrompt.includes(part),
+    ) && !replacementPrompt.includes('这是要撤销的检查'),
+    '修改现有规则时，指令应列出原检查和替换后的新检查',
+  );
+  const confirmed = playback.replace(
+    '</body>',
+    `<details><summary>清空</summary><button onclick="localStorage.clear();renderRecords([]);calculateTotal([])">确认</button></details></body>`,
+  );
+  await answer(confirmed);
+  const updated = checklist();
+  check(
+    !updated.includes(test) &&
+      updated.includes(replacement) &&
+      previous.slice(1).every((item) => updated.includes(item)),
+    '改版后只应替换已过时的检查，其他检查都要保留',
+  );
+  await accept(4, '点清空时合计未变，再点确认后归零');
+  await click('notes');
+  const history = [...document.querySelectorAll('#modal details')].map((el) => el.textContent);
+  check(
+    history.length === 3 &&
+      history[1].includes(test) &&
+      !history[1].includes(replacement) &&
+      history[2].includes(test) &&
+      history[2].includes(replacement),
+    '改版笔记应列出检查的改写前后内容，旧版笔记保持原样',
+  );
+  await click('close');
+  await click('versions');
+  await click('restore', 1);
+  await click('change');
+  check(
+    !$('#editCheck-0')?.value &&
+      !$('#newCheck').value &&
+      $('.lesson').textContent.includes(test) &&
+      !$('.lesson').textContent.includes(replacement),
+    '恢复旧版后重新改版应从旧检查开始，不应沿用改写草稿',
+  );
+  await click('cancelChange');
   await home(1);
 
   check(button('create').textContent.includes('独立做新项目'), '改版后应默认进入独立开发');
@@ -173,6 +244,12 @@ async function exercise(playback) {
   check(!$('#promptReview'), '独立练习不应套用第一课的指令讲解');
   await click('build');
   check(!$('#outgoing').value.includes(playback), '独立项目误带上一个项目的源码');
+  check(
+    [test, replacement, confirmClear, '原检查', '新检查', changed, confirmed].every(
+      (part) => !$('#outgoing').value.includes(part),
+    ),
+    '独立项目的首次指令不应带有其他项目的改版内容',
+  );
   fill('incoming', changed);
   await click('import');
   check($('#modal').open && $('#issue').textContent, '独立开发不应允许复用旧作品');
@@ -303,6 +380,8 @@ async function exercise(playback) {
     'onclick',
     modify,
     test,
+    replacement,
+    confirmClear,
     feedback,
     revision,
     reset,
