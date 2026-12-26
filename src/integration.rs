@@ -94,6 +94,136 @@ impl Site {
     }
 }
 
+async fn get_public(router: &Router, path: &str, mime: &str) -> Response {
+    let response = router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "{path}");
+    let headers = response.headers();
+    assert_eq!(
+        headers[header::CONTENT_TYPE],
+        format!("{mime}; charset=utf-8"),
+        "{path}"
+    );
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    response
+}
+
+fn check_csp(response: &Response, expected: &[&str]) {
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    let directives = policy.split(';').map(str::trim);
+    // Check the first occurrence, as browsers ignore later duplicates.
+    for required in expected {
+        let name = required.split_whitespace().next();
+        let actual = directives
+            .clone()
+            .find(|d| d.split_whitespace().next() == name);
+        assert_eq!(actual, Some(*required), "checking {required} in {policy}");
+    }
+}
+
+#[tokio::test]
+async fn coach_and_legacy_have_distinct_entrypoints_in_both_modes() {
+    let site = Site::new();
+    let demo = routes(App::open(site.dir.path(), true, true).unwrap());
+    for (router, enabled) in [(&site.router, false), (&demo, true)] {
+        for (path, script, stylesheet, excluded) in [
+            ("/", "coach.js", "coach.css", "app.js"),
+            (
+                "/?app=0123456789abcdef0123456789abcdef",
+                "coach.js",
+                "coach.css",
+                "app.js",
+            ),
+            ("/legacy", "app.js", "style.css", "coach.js"),
+        ] {
+            let response = get_public(router, path, "text/html").await;
+            check_csp(
+                &response,
+                &[
+                    "default-src 'none'",
+                    "script-src 'self'",
+                    "style-src 'self'",
+                    "frame-src 'self'",
+                    "connect-src 'self'",
+                    "frame-ancestors 'none'",
+                    "base-uri 'none'",
+                    "form-action 'none'",
+                ],
+            );
+            assert!(
+                !response.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("sandbox")
+            );
+            let page = to_bytes(response.into_body(), 65536).await.unwrap();
+            let html = std::str::from_utf8(&page).unwrap();
+            assert_eq!(html.contains("<body data-demo>"), enabled);
+            assert!(html.contains(&format!(r#"src="./{script}""#)));
+            assert!(html.contains(&format!(r#"href="./{stylesheet}""#)));
+            assert!(!html.contains(excluded));
+            if path != "/legacy" {
+                assert!(html.contains(r#"type="module""#));
+            }
+        }
+    }
+    for (path, mime) in [
+        ("/coach.js", "text/javascript"),
+        ("/course.js", "text/javascript"),
+        ("/playback.js", "text/javascript"),
+        ("/preview.js", "text/javascript"),
+        ("/app.js", "text/javascript"),
+        ("/coach.css", "text/css"),
+        ("/style.css", "text/css"),
+        ("/devteacher.svg", "image/svg+xml"),
+    ] {
+        get_public(&site.router, path, mime).await;
+    }
+}
+
+#[tokio::test]
+async fn only_the_preview_runner_has_a_script_only_sandbox() {
+    let site = Site::new();
+    let response = get_public(&site.router, "/runner.html", "text/html").await;
+    check_csp(
+        &response,
+        &[
+            "sandbox allow-scripts",
+            "default-src 'none'",
+            "script-src 'unsafe-inline'",
+            "style-src 'unsafe-inline'",
+            "frame-ancestors 'self'",
+            "frame-src 'none'",
+            "worker-src 'none'",
+            "connect-src 'none'",
+            "object-src 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "img-src data:",
+        ],
+    );
+    let headers = response.headers();
+    assert_eq!(headers["x-dns-prefetch-control"], "off");
+    let permissions = headers["permissions-policy"].to_str().unwrap();
+    for feature in [
+        "camera",
+        "microphone",
+        "geolocation",
+        "clipboard-read",
+        "clipboard-write",
+    ] {
+        assert!(permissions.contains(&format!("{feature}=()")));
+    }
+}
+
 #[tokio::test]
 async fn demo_is_opt_in_and_expires_only_old_demo_workspaces() {
     let mut site = Site::new();
@@ -102,17 +232,6 @@ async fn demo_is_opt_in_and_expires_only_old_demo_workspaces() {
     let persistent = site.register("自托管主管", "").await;
     let demo = App::open(site.dir.path(), true, true).unwrap();
     let regular = std::mem::replace(&mut site.router, routes(demo.clone()));
-    for (router, enabled) in [(&regular, false), (&site.router, true)] {
-        let response = router
-            .clone()
-            .oneshot(Request::get("/").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        let page = to_bytes(response.into_body(), 65536).await.unwrap();
-        let html = std::str::from_utf8(&page).unwrap();
-        assert_eq!(html.contains("<body data-demo>"), enabled);
-        assert!(html.contains(r#"src="./app.js""#));
-    }
     assert!(
         site.ok(&persistent, json!({"op":"initial"}))
             .await

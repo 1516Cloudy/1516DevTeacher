@@ -1,0 +1,907 @@
+import { mount, standalone } from './preview.js';
+import {
+  lessons,
+  examples,
+  lines,
+  project,
+  progress,
+  coachPrompt,
+  planPrompt,
+  readPlan,
+  demonstration,
+  buildPrompt,
+  readHtml,
+  revision,
+  restore,
+  changeNext,
+  addVersion,
+  pass,
+} from './course.js';
+import { playback } from './playback.js';
+
+const $ = (s) => document.querySelector(s),
+  main = $('#main'),
+  top = $('#top'),
+  modal = $('#modal');
+const esc = (text) =>
+  String(text ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const btn = (op, text, cls = '', extra = '') =>
+  `<button type="button" class="${cls}" data-do="${op}" ${extra}>${esc(text)}</button>`;
+const field = (label, id, value = '', hint = '', rows = 2, max = 1800) =>
+  `<label>${esc(label)}${rows ? `<textarea id="${id}" rows="${rows}" maxlength="${max}" placeholder="${esc(hint)}">${esc(value)}</textarea>` : `<input id="${id}" maxlength="${max}" placeholder="${esc(hint)}" value="${esc(value)}">`}</label>`;
+const actions = (...children) => `<div class="actions">${children.join('')}</div>`;
+const demo = document.body.hasAttribute('data-demo');
+const key = '1516:teacher:projects:v2';
+let savedSnapshot;
+const conflictMessage =
+  '项目已在另一页改动。为避免覆盖，这一页已暂停保存。请先复制草稿或下载作品，再刷新页面。';
+let projects = [],
+  p,
+  mode = 1,
+  stop,
+  ready = false,
+  runtimeError = '',
+  pending = false,
+  timer,
+  exchange,
+  sharing,
+  memoryOnly = false;
+let provider = 'manual',
+  apiKey = '',
+  modelName = '',
+  config = { providers: [] },
+  browserAI = false;
+const lmOpts = {
+  expectedInputs: [{ type: 'text', languages: ['zh'] }],
+  expectedOutputs: [{ type: 'text', languages: ['zh'] }],
+};
+const active = () => p?.versions[p.current];
+const fmt = (when) =>
+  new Date(when).toLocaleString('zh-CN', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+function tell(message) {
+  clearTimeout(timer);
+  const toast = $('#toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  timer = setTimeout(() => (toast.hidden = true), 5500);
+}
+function popup(title, body) {
+  modal.innerHTML = `<div class="row"><h2 id="caption">${esc(title)}</h2>${btn('close', '关闭', 'quiet')}</div>${body}<p class="error" id="issue" role="alert"></p>`;
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+}
+function close() {
+  modal.close();
+  modal.replaceChildren();
+}
+function problem(e) {
+  const msg = e?.message || '操作没有完成，请重试。';
+  if (modal.open && $('#issue')) $('#issue').textContent = msg;
+  else tell(msg);
+}
+function save() {
+  if (p) p.edited = Date.now();
+  try {
+    if (localStorage.getItem(key) !== savedSnapshot) {
+      memoryOnly = true;
+      $('#conflict').hidden = false;
+      $('#conflict').textContent = conflictMessage;
+      return;
+    }
+    const updated = JSON.stringify(projects);
+    localStorage.setItem(key, updated);
+    savedSnapshot = updated;
+    memoryOnly = false;
+  } catch {
+    memoryOnly = true;
+    tell('本机存储空间不足，本次修改只在当前页面保留。请下载源码，清理空间后重试。');
+  }
+}
+async function request(route, payload, signal) {
+  const result = await fetch('./' + route, {
+    method: payload ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'X-Teacher': '1' },
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal,
+  });
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) {
+    const e = Error(
+      data.error ||
+        (result.status === 429 ? '请求较多，请稍后重试。' : '服务暂时没有响应，请稍后再试。'),
+    );
+    e.status = result.status;
+    throw e;
+  }
+  return data;
+}
+const providerName = () =>
+  provider === 'server'
+    ? config.model === 'default_model'
+      ? '平台模型'
+      : config.model
+    : provider === 'manual'
+      ? '复制到其他 AI'
+      : provider === 'browser'
+        ? '浏览器内置 AI'
+        : config.providers.find((a) => a.id === provider)?.label || provider;
+const logo = `<a class="brand" href="./"><img width="39" height="39" src="./devteacher.svg" alt="">1516软件教练</a>`;
+function header() {
+  top.innerHTML = `<div class="bar">${logo}<nav>${btn('home', '我的项目', 'quiet')}${btn('settings', provider === 'manual' ? '连接大模型' : providerName(), 'light')}</nav></div>`;
+}
+function projectList() {
+  return projects.length
+    ? `<section class="shelf"><div class="row"><h2>我的项目</h2><small>保存在此浏览器</small></div>${[
+        ...projects,
+      ]
+        .sort((a, b) => b.edited - a.edited)
+        .map(
+          (x) =>
+            `<button class="project" data-do="open" data-id="${esc(x.id)}"><strong>${esc(x.title)}</strong><small>${esc(lessons[x.mode - 1])} · ${x.versions.length} 个版本 · ${fmt(x.edited)}</small><b>继续 ›</b></button>`,
+        )
+        .join('')}</section>`
+    : '';
+}
+function home(independent = progress(projects) >= 2) {
+  p = null;
+  mode = independent ? 3 : 1;
+  stop?.();
+  header();
+  const n = progress(projects);
+  const track = lessons
+    .map(
+      (name, i) =>
+        `<li class="${n > i ? 'passed' : n === i ? 'now' : ''}"><span>${n > i ? '✓' : `0${i + 1}`}</span><div><strong>${name}</strong><small>${['学会说明白想法和验收办法', '写出改动要求，试一次新旧功能', '换个题目，从零安排整个项目'][i]}</small></div></li>`,
+    )
+    .join('');
+  const next = [...projects]
+    .sort((a, b) => b.edited - a.edited)
+    .find((x) => x.versions.some((v) => v.passed && v.mode === 1));
+  main.innerHTML = `<div class="home"><section class="intro"><div class="overline">${independent ? '独立练习 · 新题目' : '项目工作台'}</div><h1>${independent ? '这次，你来带着 AI 做。' : '你想做一个什么软件？'}</h1><p>${independent ? '选一个不同的用途，自己设计步骤、指挥模型并验收。遇到困难仍然可以求助。' : '教练带你拆需求、给 AI 下指令，再亲手试用和改进第一版。'}</p></section>
+  ${next && n <= 1 && !independent ? `<div class="next">${n === 0 ? '你已经试过示范了，下一步接入模型自己改。' : '第一版已完成，接下来自己写指令。'}${btn('continue', next.stage === 'done' ? '继续改版 →' : '继续上次练习 →', 'primary', `data-id="${esc(next.id)}"`)}</div>` : ''}
+  <section class="composer"><textarea aria-label="你的软件想法" placeholder="${independent ? '说说这个新项目想解决什么问题…' : '比如，我想给自己做一个随手记账本，看看一共花了多少钱。'}" id="idea" maxlength="800" rows="3"></textarea><div class="row"><small>先做一个人用的小工具，记录保存在本机</small>${btn('create', independent ? '独立做新项目 →' : '开始做项目 →', 'primary')}</div></section>
+  ${
+    independent
+      ? btn('guided', '想再跟教练练一次', 'quiet')
+      : `<div class="pick"><small>${projects.length ? '再试一题' : '第一次来？'}</small>${btn('startLesson', '跟着做记账本', 'chip')}${examples
+          .slice(1)
+          .map((e, i) => btn('example', e.title, 'chip', `data-i="${i + 1}"`))
+          .join('')}</div>`
+  }
+  ${!independent && provider === 'manual' ? '<p class="method">记账本有免密钥示范。做自己的项目时，可以连接大模型，或复制指令给常用的 AI。</p>' : ''}
+  ${n >= 2 && !independent ? `<div class="next">试着换一个题目，独立指挥模型。${btn('independent', '独立做新项目 →', 'light')}</div>` : ''}
+  ${n === 3 ? '<div class="next">三次自测已完成。请让另一个人独立试用新作品，看看他能否完成核心操作。</div>' : ''}
+  ${projectList()}<ol class="track">${track}</ol>
+  <footer><span>请只用虚构数据练习，勿提交隐私和密钥。</span><a href="./legacy">旧版售后回访工具</a></footer></div>`;
+  window.scrollTo(0, 0);
+}
+function intro(text, reason) {
+  return `<div class="coach"><img src="./devteacher.svg" width="34" height="34" alt=""><div><h2>${esc(text)}</h2><p>${esc(reason)}</p></div></div>`;
+}
+function tips() {
+  const text = p.command.trim(),
+    test = p.newCheck?.trim() || '';
+  if (!text) return '先写下你想改变的操作。教练会在这里提醒你还可以补充什么。';
+  if (text.length < 8 || /^(?:优化|改进|美化|完善)(一下)?[。！!]?$/.test(text))
+    return '把改动说得再具体一点。用户点了哪里，应该看到什么变化？';
+  if (!/保留|照旧|维持|仍|不变|不改|不动|别改|原有|之前|继续|不影响|不要|原来的/.test(text))
+    return '再想一想，哪些原有功能或数据必须保留？把它写进指令，避免 AI 顺手改掉。';
+  if (test.length < 6) return '接下来写一个能实际操作的例子，让别人也能判断新功能是否做对了。';
+  return '最后检查一下，换一个输入或碰到特殊情况时，结果还符合预期吗？';
+}
+const steps = ['需求和步骤', '指挥 AI', '试用验收', '交付'];
+function advice() {
+  const entry = p.hints?.at(-1);
+  return `<div class="advice">${btn('hint', '请 AI 教练提一个问题', 'light')}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${entry?.stage === p.stage && entry.mode === p.mode ? `<blockquote>${esc(entry.text)}</blockquote>` : ''}</div>`;
+}
+function lesson() {
+  const idx = { plan: 0, change: 1, prompt: 1, test: 2, done: 3 }[p.stage],
+    v = active();
+  const list = steps
+    .map(
+      (x, i) =>
+        `<li class="${idx === i ? 'now' : idx > i ? 'passed' : ''}">${idx > i ? '✓' : i + 1}　${x}</li>`,
+    )
+    .join('');
+  let card = '';
+  if (p.stage === 'plan') {
+    const guided = p.mode === 1;
+    card =
+      intro(
+        guided ? '先做一件能从头用到尾的事' : '你来定第一版的范围',
+        guided
+          ? '写清谁来用、点什么、最后看到什么。让 AI 帮你追问，也可以先自己填。'
+          : '自己决定做哪些部分，至少写两步和两项不同的验收办法。',
+      ) +
+      `<blockquote>${esc(p.idea)}</blockquote>` +
+      (guided
+        ? `<div class="guide">${p.idea === examples[0].idea && !p.planSource ? '<p class="hint">先读下面三个步骤。想免密钥练习，可以保留这份示例，在页面下方点「看看怎么告诉 AI」，接着载入示范。</p>' : ''}${btn('ask', p.first ? '请 AI 重新拆解需求' : '请 AI 帮我拆解需求', p.first ? 'quiet' : 'light')}<small>${p.first ? '重新拆解会替换草稿里的范围、步骤和验收办法。' : '想不清从哪一步开始？请 AI 帮你列出草稿，再由你做决定。'}</small></div><h3>一　定下第一版</h3>`
+        : '') +
+      field('项目名', 'title', p.title, '给项目起个短名字', 0, 80) +
+      field('第一版要做什么', 'first', p.first, guided ? '先做一件事，其他功能以后再加' : '', 2, 800) +
+      (guided && p.priorDecisions
+        ? field(
+            '之前的决定 · 可修改或删掉',
+            'priorDecisions',
+            p.priorDecisions,
+            '',
+            3,
+            Math.max(p.priorDecisions.length, 2400),
+          )
+        : '') +
+      (guided ? field(p.question, 'answer', p.answer, '你的决定会进入开发指令', 2, 600) : '') +
+      (guided
+        ? '<h3>二　把过程拆开</h3><small>从打开到用完，想想要输入什么、点哪里、哪些结果要保存。</small><details><summary>一个软件要做哪些部分？</summary><p>界面让人完成操作，比如填金额、点保存。规则决定输入是否有效，比如拒绝负数。数据决定下次打开还剩什么，比如每笔支出。最后让界面显示结果，比如最新合计。试着用自己的项目把这几步串起来。</p></details>'
+        : '') +
+      field(
+        '按什么顺序做 · 每行一步',
+        'steps',
+        p.steps,
+        guided ? '分成至少两步，例如先输入，再计算' : '',
+        3,
+        1000,
+      ) +
+      (guided
+        ? '<h3>三　提前想好怎么试</h3><small>先试一次正常操作，再故意输错一次。每项写下操作和应当看到的结果。</small>'
+        : '') +
+      field(
+        '怎么知道做对了 · 每行一项',
+        'checks',
+        p.checks,
+        guided ? '至少两项，例如正常输入一次，再试一次错误输入' : '',
+        3,
+        1600,
+      ) +
+      (!guided ? advice() : '') +
+      actions(btn('planNext', guided ? '看看怎么告诉 AI →' : '自己写指令 →', 'primary'));
+  } else if (p.stage === 'change') {
+    card =
+      intro(
+        '你想让这个版本多做什么？',
+        '这次先自己写。说明改什么、保留什么，想好怎样验证。教练会根据你的草稿给提示。',
+      ) +
+      field('我给 AI 的修改指令', 'command', p.command, '用自己的话说', 5, 4000) +
+      field('我会这样验证新功能', 'newCheck', p.newCheck, '操作和期望的结果', 2, 800) +
+      `<p id="tips" class="hint" aria-live="polite">${tips()}</p><details><summary>卡住了，给我一个提示</summary><p>挑一件现在还做不到的事。比如给记账本加总笔数，说明原来的记录怎么办，再举一组你能算清的数字。</p></details>` +
+      advice() +
+      `<h3>还要复测旧功能</h3>${bullets(v.checks)}` +
+      actions(btn('changeNext', '核对并交给 AI →', 'primary'), btn('cancelChange', '暂不修改', 'quiet'));
+  } else if (p.stage === 'prompt') {
+    const replay = canReplay();
+    card =
+      intro(
+        p.fix ? '把问题讲给 AI 听' : p.mode === 1 ? '看看一句话怎样变成开发指令' : '你来指挥 AI',
+        p.fix
+          ? '把你的操作、预期与实际结果一起发给模型，让它修复后再试。'
+          : p.mode === 1
+            ? '核对下面的指令。目标、范围和验收例子让模型知道该做什么，也知道何时做完。'
+            : '写清目标和限制，核对随指令一起发送的内容。',
+      ) +
+      `<details><summary>回看我的原话与任务</summary><p>${esc(p.idea)}</p>${bullets(lines(p.steps))}<h3>这次要通过的检查</h3>${bullets(lines(p.checks))}</details>` +
+      field('给大模型的指令 · 可以编辑', 'command', p.command, '由你来下达开发指令', 8, 8000) +
+      (p.mode === 3 && !p.fix ? advice() : '') +
+      `<small>发送时会附上项目目标、步骤、验收要求${v ? '和当前源码' : ''}。${provider === 'manual' ? '复制给常用的 AI 后，把完整回答粘回来。' : '模型服务可能计费。'}</small>` +
+      actions(
+        btn('build', provider === 'manual' ? '复制指令并导入回答' : '交给 AI 开发 →', 'primary'),
+        btn('context', '查看完整指令', 'quiet'),
+      ) +
+      (replay
+        ? `<div class="hint">免密钥练习 · 直接试用预先生成的记账本，学习怎样验收。${btn('replay', '载入记账本示范', 'light')}</div>`
+        : '') +
+      actions(btn('back', '返回上一步', 'quiet'), btn('settings', '更换模型方式', 'quiet'));
+  } else if (p.stage === 'test') {
+    card =
+      intro(
+        '先试一遍，再决定是否通过',
+        '请操作作品预览，核对每项结果。有一项不符，就把问题交给 AI 修复。',
+      ) +
+      `${v.replay ? '<p class="hint">正在试用预先生成并整理过的示范。只有接入模型生成或修改作品后才记录开发进度。</p>' : ''}${btn('jumpPreview', '去操作作品 ↓', 'light jump')}<div class="tests">${v.checks.map((item, i) => `<label><input type="checkbox" value="${i}"><span>${esc(item)}</span></label>`).join('')}</div>` +
+      field(
+        '实际看到了什么',
+        'observed',
+        v.observed,
+        p.idea === examples[0].idea
+          ? '写下原来的合计、加两笔后的合计，以及输错时的提示。'
+          : '写下你的操作、看到的结果和遇到的问题。',
+        2,
+      ) +
+      actions(btn('pass', '验收通过 →', 'primary'), btn('repair', '发现问题，去修复', 'light'));
+  } else {
+    card =
+      intro(
+        v.replay ? '记账本示范已验收' : `第 ${p.current + 1} 版已验收`,
+        v.mode === 1
+          ? '接下来加一项自己需要的功能，练习独立指挥 AI。'
+          : v.mode === 2
+            ? '试着换一个用途，从空白项目开始。'
+            : '新项目已通过你的验收。请另一个人独立试用，观察他能否顺利完成关键操作。',
+      ) +
+      `<blockquote>${esc(v.observed)}</blockquote>` +
+      actions(btn('download', '下载可运行 HTML', 'primary'), btn('share', '发布试用链接', 'light')) +
+      `<p class="hint">下载和发布只包含程序。每位使用者的数据独立保存在自己的浏览器里。${demo ? '试用链接有效期为 24 小时。' : ''}</p>` +
+      actions(
+        btn(
+          'change',
+          v.mode === 1 ? '我来指挥 AI 改版 →' : '再改一版',
+          v.mode === 1 ? 'primary' : 'light',
+        ),
+        v.mode !== 1 ? btn('independent', '独立做新项目 →', 'primary') : '',
+        btn('notes', '开发笔记', 'quiet'),
+      );
+  }
+  return `<aside><ol class="steps">${list}</ol><div class="lesson">${card}</div></aside>`;
+}
+const bullets = (items) => `<ol class="items">${items.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>`;
+function canReplay() {
+  return (
+    !!playback &&
+    !p.versions.length &&
+    p.mode === 1 &&
+    p.idea === examples[0].idea &&
+    p.command === demonstration(examples[0]) &&
+    p.command === demonstration(p)
+  );
+}
+function previewPanel() {
+  const v = active();
+  const content = v
+    ? '<div class="canvas" id="canvas"></div>'
+    : `<div class="paper"><div class="overline">项目草稿</div><h2 id="sheet-title">${esc(p.title)}</h2><p id="sheet-first">${esc(p.first || p.idea)}</p><h3>使用步骤</h3><div id="sheet-steps">${bullets(lines(p.steps)) || ''}</div><h3>验收办法</h3><div id="sheet-checks">${bullets(lines(p.checks))}</div><p class="muted">代码生成后，这里会换成可以亲手操作的应用。</p></div>`;
+  return `<section class="viewer"><div class="tools"><strong>${v ? `作品预览 · 第 ${p.current + 1} 版` : '我的设计'}</strong>${v ? actions(btn('reload', '刷新预览', 'quiet'), btn('code', '源码', 'quiet'), btn('versions', '版本', 'quiet')) : ''}</div><div id="runtime" role="status" hidden></div>${content}${v && p.stage === 'test' ? btn('jumpTest', '返回验收清单 ↑', 'light jump') : ''}</section>`;
+}
+function run(html, id) {
+  stop?.();
+  runtimeError = '';
+  ready = false;
+  const status = $('#runtime');
+  status.hidden = true;
+  stop = mount($('#canvas'), html, {
+    key: id,
+    onStatus() {
+      ready = true;
+    },
+    onError(msg) {
+      runtimeError = msg;
+      status.hidden = false;
+      status.textContent = msg;
+    },
+  });
+}
+function render() {
+  close();
+  stop?.();
+  save();
+  header();
+  const v = active();
+  main.innerHTML = `<div class="workspace"><div class="project-head"><div><small>${esc(lessons[p.mode - 1])} · ${memoryOnly ? '未保存' : '保存在本机'}</small><h1>${esc(p.title)}</h1></div>${actions(p.share ? btn('manage', '链接管理', 'light') : '', btn('notes', '开发笔记', 'quiet'))}</div><div class="desk">${lesson()}${previewPanel()}</div></div>`;
+  if (v) run(v.html, p.id);
+  window.scrollTo(0, 0);
+}
+function settings() {
+  const options = [
+    ...(config.enabled ? [{ id: 'server', label: `平台模型 · ${config.model}` }] : []),
+    ...(browserAI ? [{ id: 'browser', label: '浏览器内置模型' }] : []),
+    ...config.providers,
+    { id: 'manual', label: '复制指令给其他 AI，再粘贴回答' },
+  ];
+  popup(
+    '连接大模型',
+    `<p>设置只在本次打开页面时生效。换一种方式也能继续同一个项目。</p><label>使用方式<select id="provider">${options.map((o) => `<option value="${esc(o.id)}" ${o.id === provider ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label><div id="credentials"></div>${actions(btn('connect', '使用这个方式', 'primary'))}`,
+  );
+  providerFields();
+}
+function providerFields() {
+  const id = $('#provider').value,
+    choice = config.providers.find((o) => o.id === id);
+  $('#credentials').innerHTML = choice
+    ? `<p>输入你在服务商处申请的 API 密钥。调用时密钥和项目内容经本站服务器转发给所选服务商，密钥不写入项目或数据库。用量由服务商计费。</p><label>API 密钥<input type="password" id="credential" autocomplete="off" maxlength="512" placeholder="仅本次页面有效"></label>${field('模型名', 'model', choice.model, '', 0, 100)}`
+    : id === 'manual'
+      ? `<p>不用填写密钥。到开发步骤时，复制指令给常用的大模型。把完整回复贴回来，平台会读取方案或运行代码。</p>${!browserAI ? '<small>当前浏览器没有可用的内置模型。</small>' : ''}`
+      : id === 'browser'
+        ? '<p>由浏览器在你的设备上运行。首次使用可能下载较大的模型文件，请在网络和存储空间充足时继续。</p>'
+        : '<p>开发指令和源码将发送给管理员配置的模型服务。请只用示例数据，避免输入隐私和密钥。</p>';
+  if (choice && id === provider) {
+    $('#credential').value = apiKey;
+    $('#model').value = modelName;
+  }
+}
+function compose(type) {
+  return type === 'ask' ? planPrompt(p) : type === 'hint' ? coachPrompt(p) : buildPrompt(p);
+}
+function applyAnswer(type, text, source) {
+  if (type === 'hint') {
+    const message = text?.trim();
+    if (!message || message.length > 600 || /<html|```/i.test(message))
+      throw Error('请让模型只给一个简短的追问。');
+    (p.hints ??= []).push({ text: message, source, mode: p.mode, stage: p.stage });
+    close();
+    save();
+    $('.advice').outerHTML = advice();
+    $('.advice').scrollIntoView({ block: 'center' });
+    return;
+  }
+  if (type === 'ask') {
+    const plan = readPlan(text);
+    if (plan.question !== p.question) {
+      if (p.answer.trim())
+        p.priorDecisions = [p.priorDecisions, p.question + ' ' + p.answer].filter(Boolean).join('\n');
+      p.answer = '';
+    }
+    Object.assign(p, plan);
+    p.planSource = source;
+  } else {
+    const sourceHtml = readHtml(text);
+    if (
+      p.mode === 3 &&
+      projects.some((x) => x !== p && x.versions.some((v) => v.html.trim() === sourceHtml.trim()))
+    )
+      throw Error('这个程序已经做过了。请让 AI 根据新项目的目标重新生成。');
+    const sample = sourceHtml.trim() === playback.trim();
+    if (sample && p.mode !== 1)
+      throw Error('请用你自己的要求生成新程序。记账本示范只能用于第一次练习。');
+    addVersion(p, sourceHtml, sample ? '记账本教学示范 · 预先生成' : source, sample);
+  }
+  render();
+  tell(type === 'ask' ? '已得到建议，请确认范围并回答追问。' : '已载入新版本，请亲自操作预览。');
+}
+function manual(type, showOnly = false) {
+  const { system, prompt } = compose(type);
+  exchange = { type, text: system + '\n\n' + prompt };
+  popup(
+    showOnly ? '将发送给模型的内容' : '与常用的 AI 协作',
+    `<p>以下内容包含项目要求${active() && type === 'build' ? '和当前源码' : ''}。请确认没有隐私信息。</p><label>1　复制内容，发给你的大模型<textarea readonly id="outgoing" rows="6">${esc(exchange.text)}</textarea></label>${actions(btn('copyPrompt', '复制完整指令', 'light'))}${showOnly ? '' : field('2　把 AI 的完整回答粘到这里', 'incoming', '', type === 'ask' ? '粘贴包含 JSON 的回答' : type === 'hint' ? '粘贴教练的追问' : '粘贴包含完整 HTML 的回答', 6, 180000) + actions(btn('import', type === 'ask' ? '导入开发建议' : type === 'hint' ? '记录追问' : '导入并运行', 'primary'))}`,
+  );
+}
+let controller;
+async function invoke(type) {
+  if (provider === 'manual') return manual(type);
+  const { system, prompt } = compose(type);
+  const abort = new AbortController();
+  controller = abort;
+  popup(
+    type === 'ask' ? '教练正在拆解需求' : type === 'hint' ? '教练正在看你的草稿' : 'AI 正在编写程序',
+    `<p class="busy">${esc(providerName())} 正在处理。完成后请核对结果，之前的版本会保留。</p>${btn('close', '取消本次请求', 'light')}`,
+  );
+  let text;
+  try {
+    if (provider === 'browser') {
+      const session = await LanguageModel.create({ ...lmOpts, signal: abort.signal });
+      try {
+        text = await session.prompt(system + '\n' + prompt, { signal: abort.signal });
+      } finally {
+        session.destroy();
+      }
+    } else {
+      ({ text } = await request(
+        'model',
+        {
+          provider,
+          system,
+          prompt,
+          ...(provider === 'server' ? {} : { model: modelName, key: apiKey }),
+        },
+        abort.signal,
+      ));
+    }
+    if (!abort.signal.aborted) applyAnswer(type, text, providerName());
+  } catch (e) {
+    if (abort.signal.aborted) return;
+    popup(
+      '本次没有生成可用结果',
+      `<p>${esc(e.message)}</p><p>项目和原来的源码都已保留。你也可以将本次指令交给其他模型。</p>${actions(btn('manual' + type, '复制指令并导入回答', 'light'), btn('settings', '模型设置', 'quiet'))}`,
+    );
+  } finally {
+    controller = null;
+  }
+}
+function notes() {
+  popup(
+    '开发笔记',
+    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessons[h.mode - 1] + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessons[v.mode - 1])} · ${v.passed ? '已验收' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(v.observed || '还没记录试用结果')}</p></details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
+  );
+}
+function versions() {
+  popup(
+    '版本记录',
+    `<p>切换版本会保留全部源码和验收记录。本机填写的数据不会随源码回退。发布的链接需要单独更新。</p>${p.versions
+      .map(
+        (v, i) =>
+          `<article><strong>第 ${i + 1} 版 · ${v.passed ? '已验收' : '待验收'}</strong><p>${esc(v.command.slice(0, 140))}</p><small>${esc(v.source)} · ${fmt(v.at)}</small>${i === p.current ? '<p>当前版本</p>' : actions(btn('restore', '恢复此版本', 'light', `data-i="${i}"`))}</article>`,
+      )
+      .reverse()
+      .join('')}`,
+  );
+}
+function download(name, text, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime })),
+    a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function bump(text) {
+  const status = $('#copyStatus');
+  if (status) status.remove();
+  const p = document.createElement('p');
+  p.id = 'copyStatus';
+  p.setAttribute('role', 'status');
+  p.textContent = text;
+  modal.prepend(p);
+}
+async function copy(id) {
+  const t = $(id);
+  t.focus();
+  t.select();
+  try {
+    await navigator.clipboard.writeText(t.value);
+    if (modal.open) bump('已复制');
+    else tell('已复制');
+  } catch {
+    bump('请手动复制选中的文字。');
+  }
+}
+const urlFor = (id) => new URL('./#app=' + id, location.href).href;
+function sharePanel() {
+  const s = p.share,
+    v = active();
+  popup(
+    '试用链接',
+    `<p>任何拿到链接的人都可以运行并查看这份程序。只上传标题和代码，不含笔记与试用数据。请先检查源码中没有隐私或密钥。清除本机站点数据后将无法管理链接。</p>${s ? `<label>已发布第 ${s.index + 1} 版<input readonly id="url" value="${esc(urlFor(s.id))}"></label><small>${s.expires ? fmt(s.expires * 1000) + ' 到期' : '有效至主动撤销'}</small>${actions(btn('copyLink', '复制链接', 'primary'), `<a href="${esc(urlFor(s.id))}" target="_blank" rel="noopener">打开试用</a>`, btn('revoke', '撤销链接', 'quiet'))}` : '<p>暂未发布。</p>'}${v?.passed && (!s || s.index !== p.current) ? `<p>${demo ? '发布后链接有效 24 小时。' : '发布后可随时撤销。'}${s ? '将替换同一链接下的旧版。' : ''}</p>${btn('publish', s ? '更新到当前版本' : '确认发布试用链接', 'primary')}` : ''}`,
+  );
+}
+async function publish() {
+  const v = active();
+  if (!v?.passed || runtimeError || !ready) throw Error('请等待验收通过的预览成功加载。');
+  save();
+  if (!$('#conflict').hidden) throw Error(conflictMessage);
+  if (memoryOnly) throw Error('浏览器没有足够空间保存链接管理凭据。请先下载作品或释放空间。');
+  const old = p.share;
+  if (!old) {
+    try {
+      const reserved = savedSnapshot + ' '.repeat(512);
+      localStorage.setItem(key, reserved);
+      savedSnapshot = reserved;
+    } catch {
+      throw Error('保存链接管理凭据需要更多浏览器存储空间。');
+    }
+  }
+  try {
+    const result = await request('share', {
+      op: 'publish',
+      html: v.html,
+      title: p.title,
+      id: old?.id,
+      secret: old?.secret,
+    });
+    p.share = { ...result, index: p.current };
+    save();
+    if (memoryOnly && !old) {
+      await request('share', { op: 'revoke', id: result.id, secret: result.secret });
+      delete p.share;
+      throw Error('无法安全保存管理凭据，已撤销本次发布。请检查本机保存状态。');
+    }
+    render();
+    sharePanel();
+  } catch (e) {
+    if (e.status === 404) {
+      delete p.share;
+      save();
+      sharePanel();
+    }
+    throw e;
+  }
+}
+async function showShared(id) {
+  top.innerHTML = `<div class="bar">${logo}<small>用户作品 · 试用版</small></div>`;
+  try {
+    if (!/^[a-f0-9]{32}$/.test(id)) throw Error('试用地址不完整。');
+    sharing = await request('share', { op: 'read', id });
+    sharing.id = id;
+    main.innerHTML = `<div class="home"><div class="intro"><div class="overline">别人分享给你的应用</div><h1>${esc(sharing.title)}</h1><p>作品由用户提供，请勿填写密码或隐私信息。试用数据仅保存在此浏览器。</p>${sharing.expires ? `<p>${fmt(sharing.expires * 1000)} 到期</p>` : ''}${btn('launch', '打开试用', 'primary')}</div></div>`;
+  } catch (e) {
+    main.innerHTML = `<div class="home"><h1>无法打开作品</h1><p>${esc(e.message)}</p><a href="./">返回软件教练</a></div>`;
+  }
+}
+function requireValue(id) {
+  const el = $('#' + id);
+  if (!el.value.trim()) {
+    el.focus();
+    throw Error(
+      '请先填写「' + (el.parentElement.firstChild.textContent.trim().slice(0, 36) || '本项') + '」。',
+    );
+  }
+  return el.value.trim();
+}
+async function action(op, b) {
+  const i = Number(b.dataset.i);
+  if (op === 'close') {
+    controller?.abort();
+    close();
+    return;
+  }
+  if (op === 'launch') {
+    main.innerHTML = '<div id="runtime" hidden></div><div class="public" id="canvas"></div>';
+    run(sharing.html, 'shared:' + sharing.id);
+    return;
+  }
+  if (op === 'settings') return settings();
+  if (op === 'connect') {
+    const choice = $('#provider').value;
+    const secret = $('#credential') ? requireValue('credential') : '';
+    modelName = $('#model') ? requireValue('model') : '';
+    provider = choice;
+    apiKey = secret;
+    close();
+    if (p) render();
+    else header();
+    tell('已选择' + providerName());
+    return;
+  }
+  if (op === 'jumpPreview') return $('.viewer').scrollIntoView();
+  if (op === 'jumpTest') return $('.lesson').scrollIntoView();
+  if (op === 'home') return home();
+  if (op === 'independent' || op === 'guided') {
+    const draft = $('#idea')?.value;
+    home(op === 'independent');
+    if (draft) $('#idea').value = draft;
+    return;
+  }
+  if (op === 'example') {
+    $('#idea').value = examples[i].idea;
+    op = 'create';
+  }
+  if (op === 'startLesson') {
+    $('#idea').value = examples[0].idea;
+    op = 'create';
+  }
+  if (op === 'create') {
+    const idea = $('#idea').value.trim();
+    if (!idea)
+      throw Error(mode === 3 ? '先说说这次要解决什么新问题。' : '先说说想做什么，也可以点一个示例。');
+    if (mode === 3 && projects.some((x) => x.idea === idea))
+      throw Error('请换一个新用途，试着独立做出另一款应用。');
+    p = project(idea, mode === 3);
+    projects.push(p);
+    return render();
+  }
+  if (op === 'open' || op === 'continue') {
+    p = projects.find((x) => x.id === b.dataset.id);
+    if (op === 'continue' && p.stage === 'done') revision(p);
+    return render();
+  }
+  const v = active();
+  switch (op) {
+    case 'planNext':
+      for (const f of ['title', 'first', 'steps', 'checks']) p[f] = requireValue(f);
+      if (p.mode === 1) p.answer = requireValue('answer');
+      if (new Set(lines(p.steps)).size < 2 || new Set(lines(p.checks)).size < 2)
+        throw Error('请分行写出至少两个步骤和两项不同的验收办法。');
+      if (p.mode === 1) p.command = demonstration(p);
+      p.stage = 'prompt';
+      break;
+    case 'change':
+      revision(p);
+      break;
+    case 'changeNext':
+      changeNext(p, requireValue('command'), requireValue('newCheck'));
+      break;
+    case 'cancelChange':
+      p.mode = v.mode;
+      p.command = v.command;
+      p.stage = 'done';
+      break;
+    case 'back':
+      p.stage = p.fix ? 'test' : p.mode === 2 ? 'change' : 'plan';
+      break;
+    case 'context':
+      return manual('build', true);
+    case 'hint':
+      return invoke('hint');
+    case 'manualhint':
+      return manual('hint');
+    case 'ask':
+      return invoke('ask');
+    case 'build':
+      p.command = requireValue('command');
+      save();
+      return invoke('build');
+    case 'manualask':
+      return manual('ask');
+    case 'manualbuild':
+      return manual('build');
+    case 'copyPrompt':
+      return copy('#outgoing');
+    case 'import':
+      return applyAnswer(exchange.type, requireValue('incoming'), '外部 AI · 手动导入');
+    case 'replay':
+      if (!canReplay()) throw Error('已改动要求，请让模型按你的指令生成。');
+      addVersion(p, playback, '记账本教学示范 · 预先生成', true);
+      break;
+    case 'reload':
+      return run(v.html, p.id);
+    case 'pass':
+      pass(
+        p,
+        $('#observed').value,
+        document.querySelectorAll('.tests :checked').length,
+        ready,
+        runtimeError,
+      );
+      break;
+    case 'repair':
+      return popup(
+        '告诉 AI 哪里需要修复',
+        field(
+          '做了什么，应该怎样，实际怎样',
+          'feedback',
+          v.observed,
+          '写下能再次遇到同一问题的操作',
+          4,
+        ) +
+          field('运行提示 · 可删改', 'error', runtimeError, '没有则留空', 2) +
+          btn('fix', '整理修复指令', 'primary'),
+      );
+    case 'fix':
+      p.fix = requireValue('feedback');
+      p.command = `请复现并修复这个问题，保留其他行为。\n${p.fix}\n${$('#error').value.trim()}\n修复后请重新检查原有验收要求。`;
+      p.stage = 'prompt';
+      break;
+    case 'versions':
+      return versions();
+    case 'restore':
+      restore(p, i);
+      break;
+    case 'code':
+      return popup(
+        '单文件网页源码',
+        `<pre>${esc(v.html)}</pre>` +
+          actions(btn('raw', '下载源码', 'light'), btn('download', '下载可运行 HTML', 'primary')),
+      );
+    case 'raw':
+      return download(p.title + '.html.txt', v.html, 'text/plain');
+    case 'download':
+      return download(p.title + '.html', standalone(v.html), 'text/html;charset=utf-8');
+    case 'notes':
+      return notes();
+    case 'exportNotes':
+      return download(
+        p.title + '-开发笔记.txt',
+        [
+          p.idea,
+          p.first,
+          p.priorDecisions || '',
+          p.answer,
+          p.steps,
+          ...(p.hints || []).map((h) => lessons[h.mode - 1] + ' · 教练追问\n' + h.text),
+          ...p.versions.map(
+            (x, j) =>
+              `第 ${j + 1} 版 · ${x.source}\n${x.command}\n验收要求\n${x.checks.join('\n')}\n实测\n${x.observed || '待试用'}`,
+          ),
+        ].join('\n\n'),
+        'text/plain',
+      );
+    case 'share':
+    case 'manage': {
+      if (p.share?.expires && p.share.expires <= Date.now() / 1000) {
+        try {
+          await request('share', { op: 'read', id: p.share.id });
+        } catch (e) {
+          if (e.status === 404) {
+            delete p.share;
+            save();
+          }
+        }
+      }
+      return sharePanel();
+    }
+    case 'publish':
+      return publish();
+    case 'copyLink':
+      return copy('#url');
+    case 'revoke': {
+      try {
+        await request('share', { op: 'revoke', id: p.share.id, secret: p.share.secret });
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
+      delete p.share;
+      render();
+      tell('试用链接已失效。');
+      return;
+    }
+    default:
+      return;
+  }
+  render();
+}
+modal.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (pending && !controller) return;
+  controller?.abort();
+  close();
+});
+document.addEventListener('click', async (event) => {
+  const b = event.target.closest('[data-do]');
+  if (!b) return;
+  const op = b.dataset.do;
+  if (pending) {
+    if (op === 'close' && controller) {
+      controller.abort();
+      close();
+    }
+    return;
+  }
+  pending = true;
+  try {
+    await action(op, b);
+  } catch (e) {
+    problem(e);
+  } finally {
+    pending = false;
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'provider') providerFields();
+});
+document.addEventListener('input', (e) => {
+  if (!p) return;
+  const { id, value } = e.target;
+  if (
+    ['title', 'first', 'steps', 'answer', 'priorDecisions', 'checks', 'command', 'newCheck'].includes(id)
+  )
+    p[id] = value;
+  else if (id === 'observed') active().observed = value;
+  else return;
+  const sheet = $('#sheet-' + id);
+  if (sheet) {
+    if (['steps', 'checks'].includes(id)) sheet.innerHTML = bullets(lines(value));
+    else sheet.textContent = value;
+  }
+  if ($('#tips')) $('#tips').textContent = tips();
+  if (id === 'command' && $('[data-do=replay]')) $('[data-do=replay]').disabled = !canReplay();
+  save();
+});
+async function init() {
+  const share =
+    new URLSearchParams(location.hash.slice(1)).get('app') ??
+    new URL(location.href).searchParams.get('app');
+  if (share !== null) return showShared(share);
+  try {
+    const raw = localStorage.getItem(key);
+    const list = JSON.parse(raw || '[]');
+    if (!Array.isArray(list)) throw Error();
+    projects = list;
+    savedSnapshot = raw;
+  } catch {
+    tell('本地存储不可用，请及时下载作品。');
+  }
+  try {
+    const settings = await request('model', undefined, AbortSignal.timeout(5000));
+    if (!Array.isArray(settings.providers)) throw Error();
+    config = settings;
+  } catch {
+    tell('暂时无法连接模型服务，可以手动导入。');
+  }
+  try {
+    browserAI =
+      !!window.LanguageModel &&
+      ['available', 'downloadable', 'downloading'].includes(await LanguageModel.availability(lmOpts));
+  } catch {}
+  if (config.enabled) provider = 'server';
+  home();
+}
+// A link can be pasted into the current tab or opened in a separate one.
+window.addEventListener('hashchange', (event) => {
+  if ([event.oldURL, event.newURL].some((url) => new URL(url).hash.startsWith('#app=')))
+    location.reload();
+});
+init().catch(problem);

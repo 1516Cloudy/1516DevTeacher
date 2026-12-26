@@ -1,5 +1,7 @@
 mod auth;
 mod demo;
+mod model;
+mod share;
 mod workflow;
 use axum::{
     Json, Router,
@@ -97,6 +99,7 @@ impl App {
     }
 
     fn maintain(&self, c: &mut Connection, time: i64) -> Result<()> {
+        share::expire(self, time)?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if self.demo {
             demo::expire(&tx, time)?;
@@ -269,16 +272,27 @@ async fn api(
     .map_err(|_| Error::internal())?
 }
 async fn secure_headers(req: axum::http::Request<Body>, next: axum::middleware::Next) -> Response {
+    let runner = req.uri().path() == "/runner.html";
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    if runner {
+        headers.insert("x-dns-prefetch-control", "off".parse().unwrap());
+        headers.insert("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=(), clipboard-read=(), clipboard-write=()".parse().unwrap());
+        headers.insert(header::CONTENT_SECURITY_POLICY, concat!(
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; ",
+            "media-src data:; font-src data:; frame-src 'none'; worker-src 'none'; connect-src 'none'; ",
+            "object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+        ).parse().unwrap());
+        return response;
+    }
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         concat!(
             "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; ",
-            "img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+            "img-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
         )
         .parse()
         .unwrap(),
@@ -287,22 +301,53 @@ async fn secure_headers(req: axum::http::Request<Body>, next: axum::middleware::
 }
 fn routes(app: App) -> Router {
     let demo = app.demo;
-    let index = include_str!("../web/index.html");
+    let page = move |index: &'static str| {
+        axum::response::Html(if demo {
+            index.replacen("<body>", "<body data-demo>", 1)
+        } else {
+            index.to_owned()
+        })
+    };
     let mut router = Router::new()
         .route(
             "/",
-            get(move || async move {
-                let page = if demo {
-                    index.replacen("<body>", "<body data-demo>", 1)
-                } else {
-                    index.to_owned()
-                };
-                axum::response::Html(page)
-            }),
+            get(move || async move { page(include_str!("../web/coach.html")) }),
+        )
+        .route(
+            "/legacy",
+            get(move || async move { page(include_str!("../web/index.html")) }),
         )
         .route("/api", post(api))
-        .layer(DefaultBodyLimit::max(32768));
+        .layer(DefaultBodyLimit::max(32768))
+        .merge(model::router())
+        .merge(share::router());
     for (url, mime, data) in [
+        (
+            "/coach.js",
+            "text/javascript",
+            include_str!("../web/coach.js"),
+        ),
+        (
+            "/playback.js",
+            "text/javascript",
+            include_str!("../web/playback.js"),
+        ),
+        (
+            "/course.js",
+            "text/javascript",
+            include_str!("../web/course.js"),
+        ),
+        ("/coach.css", "text/css", include_str!("../web/coach.css")),
+        (
+            "/preview.js",
+            "text/javascript",
+            include_str!("../web/preview.js"),
+        ),
+        (
+            "/runner.html",
+            "text/html",
+            include_str!("../web/runner.html"),
+        ),
         ("/app.js", "text/javascript", include_str!("../web/app.js")),
         ("/style.css", "text/css", include_str!("../web/style.css")),
         (
