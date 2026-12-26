@@ -552,6 +552,19 @@ blockquote,
   display: flex;
   margin-top: 10px;
 }
+.practice {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid #cddfd2;
+  border-radius: 12px;
+  font-size: 15px;
+}
+.practice small {
+  margin: 3px 0 10px;
+}
+.practice .actions {
+  margin-top: 12px;
+}
 .paper {
   width: min(85%, 600px);
   margin: clamp(22px, 4vw, 56px) auto;

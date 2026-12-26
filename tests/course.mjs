@@ -9,6 +9,8 @@ const {
   addVersion,
   buildPrompt,
   changeNext,
+  checkCommand,
+  checkPlan,
   coachPrompt,
   demonstration,
   examples,
@@ -18,16 +20,21 @@ const {
   lines,
   pass,
   planPrompt,
+  practiceLine,
   practiceNext,
   practiceQuestion,
   practiceReport,
+  practiceResults,
   progress,
   project,
   readHtml,
   readPlan,
+  recordQuestion,
   reflect,
   restore,
+  retryProject,
   revision,
+  suggestRetry,
   supportLevels,
   trialOutcomes,
   walkthrough,
@@ -67,6 +74,27 @@ test('引导课提供样例，独立开发从空白方案开始', () => {
   assert.notEqual(blank.id, p.id);
   for (const field of ['first', 'answer', 'steps', 'checks', 'command']) assert.equal(blank[field], '');
   assert.deepEqual(lines(' 第一项\r\n\n 第二项  '), ['第一项', '第二项']);
+});
+
+test('方案至少有两步和两项不同检查，空格与末尾标点不算差异，指出空泛检查所在行', () => {
+  const plan = { steps: '点加一\n点清零', checks: '加一后显示 1\n清零后显示 0' };
+  assert.doesNotThrow(() => checkPlan(plan));
+  for (const steps of ['点加一', '点加一\n？', '点加一\n点 加 一。'])
+    assert.throws(() => checkPlan({ ...plan, steps }), /步骤/);
+  for (const checks of ['加一后显示 1', '加一后显示 1\n加一后显示1！'])
+    assert.throws(() => checkPlan({ ...plan, checks }), /验收/);
+  assert.throws(() => checkPlan({ ...plan, checks: '试试。\n清零后显示 0' }), /第 1 项/);
+  assert.throws(() => checkPlan({ ...plan, checks: '加一后显示 1\n\n看是否正常' }), /第 2 项/);
+});
+
+test('发送前复查改版和独立开发指令，允许简短具体的要求与修复反馈', () => {
+  for (const command of ['请帮我做一个吧。', '写一下', '给我生成出来！'])
+    assert.throws(() => checkCommand({ mode: 3, command }), /操作/);
+  for (const command of ['请改好一点', '优化一下。'])
+    assert.throws(() => checkCommand({ mode: 2, command }), /改动|操作/);
+  assert.doesNotThrow(() => checkCommand({ mode: 3, command: '做一个计数器，点一次加一' }));
+  assert.doesNotThrow(() => checkCommand({ mode: 2, command: '加撤销' }));
+  assert.doesNotThrow(() => checkCommand({ mode: 2, command: '改一下', fix: '负数仍能保存' }));
 });
 
 test('分步引导只使用学员给出的界面、规则、保存和测试决定', () => {
@@ -334,6 +362,184 @@ test('示范回放只供练习，自己完成改版并验收后可进入独立�
   assert.equal(progress([p]), 2);
 });
 
+test('方案起步方式分别记录，计划与指令阶段的追问累计到同一版', () => {
+  assert.deepEqual(project(examples[0].idea).practice, { start: 'example', questions: 0 });
+  assert.deepEqual(project('给花浇水').practice, { start: 'blank', questions: 0 });
+  for (const [start, label] of [['walk', '分步回答'], ['model', 'AI 拆解']])
+    assert.ok(practiceLine({ practice: { start, questions: 0 } }).includes(label));
+  const p = project(examples[1].idea, true);
+  assert.deepEqual(p.practice, { start: 'new', questions: 0 });
+  recordQuestion(p, '是否需要暂停？', '手动导入');
+  p.stage = 'prompt';
+  p.command = '点击记录阅读时间';
+  p.checks = '点击后显示时间\n再次点击后更新时间';
+  recordQuestion(p, '重复点击怎么办？', '教练');
+  assert.deepEqual(p.hints.map((h) => [h.stage, h.mode, h.version]), [
+    ['plan', 3, -1],
+    ['prompt', 3, -1],
+  ]);
+  const draft = p.practice;
+  assert.throws(() => addVersion(p, '不完整', '模型'), /完整/);
+  assert.equal(p.practice.questions, 2);
+  addVersion(p, other, '手动导入');
+  assert.equal(p.practice, undefined);
+  assert.notEqual(p.versions[0].practice, draft);
+  assert.match(practiceLine(p.versions[0]), /空白新项目 · 教练追问 2 次/);
+  assert.equal(suggestRetry(p.versions[0]), true);
+  assert.match(practiceNext(p, p.versions[0]), /只看题目/);
+});
+
+test('同一次改版的修复沿用提示，取消、恢复和下一次重练都不改写旧记录', () => {
+  const p = guided(true);
+  accept(p);
+  revision(p);
+  assert.deepEqual(p.practice, { start: 'change', questions: 0 });
+  recordQuestion(p, '撤销后怎样算合计？', '教练');
+  p.practice.example = true;
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '模型');
+  const v = p.versions[1];
+  assert.match(practiceLine(v), /空白改版 · 教练追问 1 次 · 看过示例提示/);
+  p.stage = 'prompt';
+  p.fix = v.issue = '撤销后合计没有变化';
+  p.command = '修复撤销时的合计';
+  addVersion(p, page('<button>撤销并重新合计</button>'), '模型');
+  const fixed = p.versions[2];
+  assert.deepEqual(fixed.practice, v.practice);
+  assert.notEqual(fixed.practice, v.practice);
+  accept(p);
+  assert.match(practiceNext(p, fixed), /自己写指令和检查/);
+  const history = structuredClone(p.versions);
+  revision(p, true);
+  assert.deepEqual(p.practice, { start: 'retry', questions: 0 });
+  recordQuestion(p, '清空前要确认吗？', '教练');
+  restore(p, p.current);
+  assert.equal(p.practice, undefined);
+  assert.deepEqual(p.versions, history);
+  revision(p);
+  p.practice.example = true;
+  restore(p, 0);
+  assert.equal(p.practice, undefined);
+  restore(p, 2);
+  revision(p, true);
+  changeNext(p, '加清空', '清空后合计为零');
+  addVersion(p, page('<button>全部清空</button>'), '模型');
+  const retry = p.versions[3];
+  assert.match(practiceLine(retry), /收起提示再改 · 教练追问 0 次$/);
+  assert.equal(suggestRetry(retry), false);
+  assert.deepEqual(p.versions.slice(0, 3), history);
+  assert.match(practiceReport([p]), /收到教练追问 2 次/);
+});
+
+test('旧项目与异常记录保持未知，摘要和模型输入不泄露提示内容或来源', () => {
+  const p = project(examples[0].idea);
+  delete p.practice;
+  recordQuestion(p, 'private-question', 'private-provider');
+  p.command = demonstration(p);
+  addVersion(p, first, '手动导入');
+  const v = p.versions[0];
+  assert.equal(v.practice, undefined);
+  assert.match(practiceLine(v), /未记录/);
+  assert.equal(suggestRetry(v), false);
+  for (const practice of [
+    { start: 'private-label', questions: 1 },
+    { start: 'constructor', questions: 0 },
+    ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1', 'private-count', null].map((questions) => ({
+      start: 'example', questions,
+    })),
+  ]) {
+    v.practice = practice;
+    assert.match(practiceLine(v), /未记录/);
+    assert.equal(suggestRetry(v), false);
+    assert.doesNotMatch(practiceReport([p]), /private-|constructor/);
+  }
+  for (const compose of [planPrompt, buildPrompt, coachPrompt])
+    assert.doesNotMatch(compose(p).prompt, /private-/);
+});
+
+test('第一课重做只保留题目，预制示范和改版不能这样重做', () => {
+  const p = guided();
+  assert.throws(() => retryProject(p), /验收/);
+  accept(p);
+  const fresh = retryProject(p);
+  assert.notEqual(fresh.id, p.id);
+  assert.equal(fresh.idea, examples[0].idea);
+  assert.equal(fresh.mode, 1);
+  assert.equal(fresh.stage, 'plan');
+  assert.ok(!fresh.repeat);
+  assert.deepEqual(fresh.practice, { start: 'blank', questions: 0 });
+  for (const field of ['first', 'answer', 'steps', 'checks', 'command']) assert.equal(fresh[field], '');
+  assert.deepEqual(fresh.versions, []);
+  const sample = guided(true);
+  accept(sample);
+  assert.throws(() => retryProject(sample));
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '手动导入');
+  accept(p);
+  assert.throws(() => retryProject(p));
+});
+
+test('第三课重做从原题空白起步，不顶替已验收的新题或改版', () => {
+  const p = guided(true);
+  accept(p);
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '手动导入');
+  accept(p);
+  const fresh = independent(other);
+  accept(fresh);
+  fresh.share = { secret: 'private-token' };
+  fresh.hints = [{ text: 'private-question' }];
+  reflect(fresh, supportLevels[2], 'private-review');
+  const original = structuredClone(fresh);
+  const repeat = retryProject(fresh);
+  assert.deepEqual(fresh, original);
+  assert.notEqual(repeat.id, fresh.id);
+  assert.equal(repeat.repeat, true);
+  assert.equal(lessonName(repeat), '原题重练');
+  const blank = project(fresh.idea, true);
+  assert.deepEqual(repeat, {
+    ...blank, id: repeat.id, repeat: true, practice: { start: 'repeat', questions: 0 },
+  });
+  repeat.command = '开始后显示秒数';
+  repeat.checks = '点开始后计时\n暂停后秒数不变';
+  addVersion(repeat, page('<button>开始计时</button>'), '模型');
+  accept(repeat);
+  repeat.versions[0].accepted = fresh.versions[0].accepted + 1;
+  revision(repeat);
+  assert.equal(lessonName(repeat), '原题重练改版');
+  changeNext(repeat, '加清零', '点清零后显示零秒');
+  addVersion(repeat, page('<button>清零</button>'), '模型');
+  accept(repeat);
+  assert.equal(progress([p, repeat]), 2);
+  const projects = [repeat, fresh, p];
+  const results = practiceResults(projects);
+  assert.deepEqual(results, [undefined, p.versions[1], fresh.versions[0]]);
+  assert.equal(progress(projects, results), 3);
+  assert.match(practiceReport(projects), /项目 1 · 原题重练 · 收到教练追问 0 次/);
+});
+
+test('按验收时间选取最近的练习，旧记录回退到创建时间，恢复旧版不改变结果', () => {
+  const p = guided();
+  accept(p);
+  const old = guided();
+  accept(old);
+  delete old.versions[0].accepted;
+  old.versions[0].at = 20;
+  p.versions[0].at = 10;
+  p.versions[0].accepted = 30;
+  assert.equal(practiceResults([old, p])[0], p.versions[0]);
+  old.versions[0].at = 40;
+  assert.equal(practiceResults([p, old])[0], old.versions[0]);
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '模型');
+  accept(p);
+  restore(p, 0);
+  assert.equal(practiceResults([p])[1], p.versions[1]);
+});
+
 test('第三课要求另一个项目、不同需求、新源码和已完成的验收', () => {
   const p = guided();
   accept(p);
@@ -421,6 +627,31 @@ test('复盘由学员自行选择，每次练习给出相应的回顾问题和�
   accept(p);
   assert.match(practiceQuestion(p.versions[1]), /保留/);
   assert.match(practiceNext(p, p.versions[1]), /换个题目/);
+});
+
+test('开发求助和试用结果分开记录，先建议自己重练，不替学员判断是否依赖他人', () => {
+  const p = independent(other);
+  accept(p);
+  const v = p.versions[0];
+  v.trial = { outcome: trialOutcomes[2], observation: 'private-observation' };
+  assert.equal(suggestRetry(v), false);
+  assert.match(practiceNext(p, v), /再让别人试/);
+  reflect(p, supportLevels[1], 'private-review');
+  assert.equal(suggestRetry(v), true);
+  assert.match(practiceNext(p, v), /回想当时的提示/);
+  v.trial.outcome = trialOutcomes[0];
+  reflect(p, supportLevels[2], 'private-review');
+  assert.equal(suggestRetry(v), true);
+  assert.match(practiceNext(p, v), /自己重做/);
+  assert.match(practiceReport([p]), /开发过程自评 · 有人替我完成了部分步骤\n  他人试用 · 独立完成/);
+  reflect(p, supportLevels[0], 'private-review');
+  assert.equal(suggestRetry(v), false);
+  v.practice.questions = 1;
+  assert.equal(suggestRetry(v), true);
+  assert.match(practiceNext(p, v), /只看题目/);
+  assert.match(practiceReport([p]), /开发过程自评 · 自己完成/);
+  assert.equal(suggestRetry({ practice: { start: 'change', questions: 0, example: true } }), true);
+  assert.equal(suggestRetry({ ...v, replay: true }), false);
 });
 
 test('已有的独立项目连续改版仍属第三课，切换版本会切换试用和复盘', () => {

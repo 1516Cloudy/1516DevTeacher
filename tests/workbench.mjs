@@ -81,6 +81,7 @@ async function exercise(playback) {
       track.every(
         (el, i) =>
           el.classList.contains('passed') === (i > 0 && i <= completed) &&
+          el.textContent.includes('自测通过') === el.classList.contains('passed') &&
           el.classList.contains('now') === (i === completed + 1),
       ),
       `示范不计通过，应另有 ${completed} 课通过并提示下一课`,
@@ -148,11 +149,18 @@ async function exercise(playback) {
   const test = '点击清空后，记录清空且合计归零';
   fill('command', modify);
   fill('newCheck', test);
+  const question = '清空之后再刷新，应该看到哪些记录？';
+  $('#exampleTip summary').click();
+  await click('hint');
+  fill('incoming', question);
+  await click('import');
+  check($('.advice').textContent.includes(question), '当前改版没有显示导入的教练追问');
   await click('changeNext');
   await click('build');
   const outgoing = $('#outgoing')?.value;
   check(
     [modify, test, playback].every((part) => outgoing?.includes(part)) &&
+      !outgoing.includes(question) &&
       !outgoing.includes('记账本示范已载入，核对三项要求'),
     '改版指令缺少历史源码或新增要求',
   );
@@ -164,6 +172,25 @@ async function exercise(playback) {
   const checklist = () => [...document.querySelectorAll('.tests label')].map((el) => el.textContent);
   const previous = checklist();
   await accept(4, '检查原来的三项功能和新增清空操作');
+  const assisted = '本次练习 · 空白改版 · 教练追问 1 次 · 看过示例提示';
+  check($('.practice').textContent.includes(assisted), '改版没有区分示例提示和教练追问');
+  await click('retryChange');
+  check(
+    $('#tips')?.checkVisibility() === false &&
+      !$('.lesson').textContent.includes(question) &&
+      !$('#command').value &&
+      !$('#newCheck').value &&
+      previous.every((item) => $('.revisions').textContent.includes(item)),
+    '复练应保留原检查，清空改动和新增检查，收起提示并移除上次追问',
+  );
+  await click('cancelChange');
+  check(
+    button('download') &&
+      button('retryChange') &&
+      $('.viewer .tools').textContent.includes('第 2 版') &&
+      $('.practice').textContent.includes(assisted),
+    '取消复练后应恢复原版和获得帮助的记录',
+  );
   await home(1);
 
   await click('open');
@@ -211,11 +238,14 @@ async function exercise(playback) {
   const history = [...document.querySelectorAll('#modal details')].map((el) => el.textContent);
   check(
     history.length === 3 &&
+      history[1].includes(assisted) &&
+      history[2].includes('本次练习 · 空白改版 · 教练追问 0 次') &&
+      !history[2].includes('看过示例提示') &&
       history[1].includes(test) &&
       !history[1].includes(replacement) &&
       history[2].includes(test) &&
       history[2].includes(replacement),
-    '改版笔记应列出检查的改写前后内容，旧版笔记保持原样',
+    '改版笔记应独立保留各版提示记录和检查的改写前后内容',
   );
   await click('close');
   await click('versions');
@@ -232,7 +262,8 @@ async function exercise(playback) {
   await home(1);
 
   check(button('create').textContent.includes('独立做新项目'), '改版后应默认进入独立开发');
-  fill('idea', '做一个随手计数器，给运动次数计数');
+  const idea = '做一个随手计数器，给运动次数计数';
+  fill('idea', idea);
   await click('create');
   check(!$('#steps').value && !$('#checks').value && !button('walk'), '独立练习不应预填步骤或验收项');
   fill('title', '运动计数');
@@ -364,6 +395,8 @@ async function exercise(playback) {
     '预制示范 · 自测通过 · 3 项检查',
     '示范验收自评 · 未记录',
     '自己指挥 AI 改版 · 手动导入 · 自测通过 · 4 项检查',
+    assisted,
+    '本次练习 · 空白改版 · 教练追问 0 次',
     '独立项目',
     '独立做新项目 · 手动导入 · 发现问题 · 2 项检查',
     '独立做新项目 · 手动导入 · 自测通过 · 2 项检查',
@@ -378,6 +411,7 @@ async function exercise(playback) {
     '初始为零',
     '再计数后归零正常',
     'onclick',
+    question,
     modify,
     test,
     replacement,
@@ -428,6 +462,61 @@ async function exercise(playback) {
     '第一课应当用学员自己的决定逐项解释开发指令',
   );
   await home(2);
+
+  // Return to the version that needed help. A retry starts a separate project.
+  const originalId = button('openCurrent').dataset.id;
+  await click('openCurrent');
+  await click('versions');
+  await click('restore', 1);
+  await click('retryProject');
+  check(
+    $('.lesson blockquote').textContent === idea &&
+      ['first', 'steps', 'checks'].every((id) => $('#' + id).value === '') &&
+      !button('walk') &&
+      !$('#canvas') &&
+      !button('versions'),
+    '原题重练应只保留题目，留空方案、步骤、验收办法和作品',
+  );
+  await home(2);
+  const original = $(`.shelf .project[data-id="${originalId}"]`);
+  const draftId = button('openCurrent').dataset.id;
+  check(
+    original?.textContent.includes('3 个版本') &&
+      draftId !== originalId &&
+      $(`.shelf .project[data-id="${draftId}"]`)?.textContent.includes('原题重练 · 0 个版本') &&
+      $('.next').textContent.includes('草稿') &&
+      !$('.next').textContent.includes(repaired.outcome),
+    '原题重练应保留原项目，另存空白草稿并提示继续',
+  );
+  await click('report');
+  check(
+    $('#modal pre').textContent.includes('原题重练 · 收到教练追问 0 次\n尚无可试用的版本'),
+    '原题重练草稿应单独记录为尚无可试用版本',
+  );
+  await click('close');
+  await click('openCurrent');
+  fill('first', '按一次增加一组');
+  fill('steps', '查看当前组数\n按增加按钮');
+  fill('checks', '首次打开显示 0 组\n按一次显示 1 组');
+  await click('planNext');
+  check(!$('#command').value, '原题重练不能预填原项目的开发指令');
+  fill('command', '从零开始显示组数，每按一次增加一组。');
+  await click('build');
+  check(!$('#outgoing').value.includes(counter), '重练指令不应包含旧作品');
+  await answer(counter.replace('</button>', '</button> 组'));
+  await accept(2, '重练后单击一次显示一组');
+  await home(2);
+  check($('.track li:last-child').textContent.includes(repaired.support), '原题重练覆盖了新题自评');
+  await click('report');
+  const repeated = $('#modal pre').textContent;
+  check(
+    repeated.includes('原题重练 · 手动导入 · 自测通过 · 2 项检查') &&
+      repeated.includes('本次练习 · 原题重练 · 教练追问 0 次\n  开发过程自评 · 未记录\n  他人试用 · 未记录') &&
+      repeated.includes(`开发过程自评 · ${repaired.support}\n  他人试用 · ${repaired.outcome}`) &&
+      !repeated.includes(idea),
+    '应分别记录原项目与重练结果，摘要不应泄露题目',
+  );
+  await click('close');
   const key = '1516:teacher:projects:v2';
   const projects = JSON.parse(localStorage.getItem(key));
   projects[0].title = '另一个标签页保存的标题';
@@ -438,7 +527,7 @@ async function exercise(playback) {
 }
 
 test(
-  '工作台从示范、手动改版到独立开发与修复',
+  '工作台从示范、手动改版到独立开发、修复和原题重练',
   { skip: chrome ? false : '请设置 CHROME_BIN' },
   async () => {
     const read = (name) => readFileSync(new URL(`../web/${name}`, import.meta.url), 'utf8');

@@ -9,12 +9,19 @@ import {
   practiceQuestion,
   practiceNext,
   practiceReport,
+  practiceResults,
+  progress,
+  practiceLine,
+  suggestRetry,
+  retryProject,
+  recordQuestion,
   examples,
   walkthrough,
   guidedPlan,
   lines,
   project,
-  progress,
+  checkPlan,
+  checkCommand,
   coachPrompt,
   planPrompt,
   readPlan,
@@ -165,11 +172,13 @@ function projectList() {
     : '';
 }
 function independentStatus() {
-  const current = [...projects]
-    .filter((x) => independentProject(x) && x.versions.some((v) => v.passed))
-    .sort((a, b) => b.edited - a.edited)[0];
-  const v = current?.versions[current.current];
-  if (!v) return '';
+  const current = [...projects].filter(independentProject).sort((a, b) => b.edited - a.edited)[0];
+  if (!current) return '';
+  const v = current.versions[current.current];
+  const resume = btn('openCurrent', '回到项目 →', 'light', `data-id="${esc(current.id)}"`);
+  const label = current.repeat ? '原题重练' : '新项目';
+  if (!v)
+    return `<div class="next"><p>${esc(current.title)} · ${label}<br>上次的草稿还在，可以接着做。</p>${resume}</div>`;
   const result = v.trial?.outcome;
   const text =
     current.stage !== 'done'
@@ -177,15 +186,22 @@ function independentStatus() {
       : !result
         ? '已通过自测。请让别人试用这一版，看看他能否独自完成任务。'
         : `他人试用结果为「${result}」。${result === trialOutcomes[0] ? '回想一下，开发时哪些决定是你自己做的？' : '根据试用者卡住的地方再改一版。'}`;
-  return `<div class="next"><p>${esc(current.title)} · 第 ${current.current + 1} 版<br>${esc(text)}</p>${btn('openCurrent', '回到项目 →', 'light', `data-id="${esc(current.id)}"`)}</div>`;
+  const retry = current.stage === 'done' && suggestRetry(v);
+  return `<div class="next"><p>${esc(current.title)} · 第 ${current.current + 1} 版${current.repeat ? ' · 原题重练' : ''}<br>${esc(text)}${current.stage === 'done' ? `<br><small>${esc(selfReview(v))}${retry ? ' · 可收起提示再练' : ''}</small>` : ''}</p>${resume}</div>`;
 }
-function home(independent = progress(projects) >= 2) {
+function selfReview(v) {
+  const level = v.reflection?.support;
+  return `${v.replay ? '示范验收' : '开发过程'}自评 · ${supportLevels.includes(level) ? level : '未记录'}`;
+}
+function home(independent) {
+  const results = practiceResults(projects);
+  const n = progress(projects, results);
+  independent ??= n >= 2;
   $('#toast').hidden = true;
   p = null;
   mode = independent ? 3 : 1;
   stop?.();
   header();
-  const n = progress(projects);
   const firstVersions = projects.flatMap((x) => x.versions.filter((v) => v.passed && v.mode === 1));
   const demoOnly = firstVersions.length > 0 && firstVersions.every((v) => v.replay);
   const nextLesson = demoOnly && !n ? 1 : n;
@@ -196,8 +212,10 @@ function home(independent = progress(projects) >= 2) {
   ];
   const track = lessons
     .map((name, i) => {
-      const passed = n > i && !(i === 0 && demoOnly);
-      return `<li class="${passed ? 'passed' : nextLesson === i ? 'now' : ''}"><span>${passed ? '✓' : `0${i + 1}`}</span><div><strong>${name}</strong><small>${summary[i]}</small></div></li>`;
+      const v = results[i];
+      const title = v ? ['第一版', '改版', '新项目'][i] + ' · 自测通过' : name;
+      const detail = v ? selfReview(v) + (suggestRetry(v) ? '。建议再练一次。' : '') : summary[i];
+      return `<li class="${v ? 'passed' : nextLesson === i ? 'now' : ''}"><span>0${i + 1}</span><div><strong>${title}</strong><small>${esc(detail)}</small></div></li>`;
     })
     .join('');
   const next = [...projects]
@@ -216,8 +234,9 @@ function home(independent = progress(projects) >= 2) {
   }
   ${!independent && provider === 'manual' ? '<p class="method">记账本有免密钥示范。做自己的项目时，可以连接大模型，或复制指令给常用的 AI。</p>' : ''}
   ${n >= 2 && !independent ? `<div class="next">试着换一个题目，独立指挥模型。${btn('independent', '独立做新项目 →', 'light')}</div>` : ''}
-  ${n === 3 && independent ? independentStatus() : ''}
-  ${projectList()}<ol class="track">${track}</ol>
+  ${independent ? independentStatus() : ''}
+  ${projectList()}<ol class="track" aria-label="三次练习的作品自测记录">${track}</ol>
+  ${n ? '<p class="method">这里只列每一步最近通过自测的作品。原题重练单独记录。回想一下，拆题、指挥 AI 和验收时，哪些决定是你自己做的？</p>' : ''}
   <footer><span>请只用虚构数据练习，勿提交隐私和密钥。</span><a href="./legacy">旧版售后回访工具</a></footer></div>`;
   window.scrollTo(0, 0);
 }
@@ -260,15 +279,23 @@ function walkNext() {
   for (const [id] of walkthrough[draft.index].fields) draft[id] = requireValue('guide-' + id);
   if (draft.index < walkthrough.length - 1) return walk(draft.index + 1);
   Object.assign(p, guidedPlan(draft));
+  p.practice = { start: 'walk', questions: 0 };
   delete p.guideDraft;
   render();
   $('#title').scrollIntoView({ block: 'center' });
   tell('已用你的回答整理好方案。读一遍，再看看怎么告诉 AI。');
 }
 function reflectionNote(v) {
-  return v.reflection
-    ? `${v.replay ? '示范验收' : '开发过程'}自评 · ${v.reflection.support}\n${practiceQuestion(v)}\n${v.reflection.takeaway}`
-    : '';
+  return v.reflection ? `${selfReview(v)}\n${practiceQuestion(v)}\n${v.reflection.takeaway}` : '';
+}
+function practicePanel(v) {
+  const retry = suggestRetry(v);
+  const advice = v.reflection || retry ? practiceNext(p, v) : practiceQuestion(v);
+  let action = '';
+  if (retry && v.mode === 1) action = btn('retryProject', '保留题目，自己拆一遍 →', 'primary');
+  if (retry && v.mode === 2) action = btn('retryChange', '收起提示，再改一版 →', 'primary');
+  if (retry && v.mode === 3) action = btn('retryProject', '只看题目，自己重做 →', 'primary');
+  return `<section class="practice"><strong>${esc(selfReview(v))}</strong><small>${esc(practiceLine(v))}</small><p>${esc(advice)}</p>${actions(action, btn('reflect', v.reflection ? '查看或修改复盘' : '用自己的话复盘', 'light'))}</section>`;
 }
 function reflectionPanel(v) {
   popup(
@@ -343,7 +370,10 @@ function checkEditor(item, i) {
 const steps = ['需求和步骤', '指挥 AI', '试用验收', '交付'];
 function advice() {
   const entry = p.hints?.at(-1);
-  const relevant = entry?.stage === p.stage && entry.mode === p.mode &&
+  const relevant =
+    p.practice?.questions !== 0 &&
+    entry?.stage === p.stage &&
+    entry.mode === p.mode &&
     (p.stage !== 'change' || entry.version === p.current);
   return `<div class="advice">${btn('hint', '请 AI 教练提一个问题', 'light')}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${relevant ? `<blockquote>${esc(entry.text)}</blockquote>` : ''}</div>`;
 }
@@ -380,17 +410,19 @@ function lesson() {
     const guided = p.mode === 1;
     card =
       intro(
-        guided ? '先做一件能从头用到尾的事' : '你来定第一版的范围',
+        guided ? '先做一件能从头用到尾的事' : p.repeat ? '这次只看题目' : '你来定第一版的范围',
         guided
           ? '想清楚给谁用、点哪里、做完看到什么。先定下规则，再让 AI 写程序。'
-          : '自己决定做哪些部分，至少写两步和两项不同的验收办法。',
+          : p.repeat
+            ? '原项目还在。先合上笔记，自己决定做哪些部分、怎样指挥 AI 和检验结果。重练会单独记录。'
+            : '自己决定做哪些部分，至少写两步和两项不同的验收办法。',
       ) +
       `<blockquote>${esc(p.idea)}</blockquote>` +
       (canWalk()
         ? `<div class="hint" id="walkGuide">从界面、规则、数据到验收，每次想清楚一部分。无需连接模型。${btn('walk', p.guideDraft ? '继续分步引导 →' : '教练带我一步步想 →', 'light')}</div>`
         : '') +
       (guided
-        ? `<div class="guide">${p.idea === examples[0].idea && !p.planSource ? '<p class="hint">先读下面三个步骤。想免密钥练习，可以保留这份示例，在页面下方点「看看怎么告诉 AI」，接着载入示范。</p>' : ''}${btn('ask', p.first ? '请 AI 重新拆解需求' : '请 AI 帮我拆解需求', p.first ? 'quiet' : 'light')}<small>${p.first ? '重新拆解会替换草稿里的范围、步骤和验收办法。' : '想不清从哪一步开始？请 AI 帮你列出草稿，再由你做决定。'}</small></div><h3>一　定下第一版</h3>`
+        ? `<div class="guide">${p.idea === examples[0].idea && !p.planSource && p.practice?.start === 'example' ? '<p class="hint">先读下面三个步骤。想免密钥练习，可以保留这份示例，在页面下方点「看看怎么告诉 AI」，接着载入示范。</p>' : ''}${btn('ask', p.first ? '请 AI 重新拆解需求' : '请 AI 帮我拆解需求', p.first ? 'quiet' : 'light')}<small>${p.first ? '重新拆解会替换草稿里的范围、步骤和验收办法。' : '想不清从哪一步开始？请 AI 帮你列出草稿，再由你做决定。'}</small></div><h3>一　定下第一版</h3>`
         : '') +
       field('项目名', 'title', p.title, '给项目起个短名字', 0, 80) +
       field('第一版要做什么', 'first', p.first, guided ? '先做一件事，其他功能以后再加' : '', 2, 800) +
@@ -430,17 +462,21 @@ function lesson() {
       (!guided ? advice() : '') +
       actions(btn('planNext', guided ? '看看怎么告诉 AI →' : '自己写指令 →', 'primary'));
   } else if (p.stage === 'change') {
+    const retry = p.practice?.start === 'retry';
+    const tip = `<p id="tips" class="hint" aria-live="polite">${tips()}</p>`;
     card =
       intro(
-        '这次想改什么？',
-        '先自己写指令，说明改什么、保留什么。再想一想，做同样的操作，哪些结果应该变？',
+        retry ? '自己再改一版' : '这次想改什么？',
+        retry
+          ? '原作品和检查都在。选一处新的改动，先自己写。需要时再展开下面的提示。'
+          : '先自己写指令，说明改什么、保留什么。再想一想，做同样的操作，哪些结果应该变？',
       ) +
-      (v.trial
+      (!retry && v.trial
         ? `<blockquote>上次的试用观察，仅供你参考\n${esc(v.trial.observation)}</blockquote>`
         : '') +
       field('我给 AI 的修改指令', 'command', p.command, '用自己的话说', 3, 4000) +
-      `<p id="tips" class="hint" aria-live="polite">${tips()}</p>
-      <h3>上次的检查还适用吗？</h3><small>只改写结果会变的那一项。其余检查会保留，改完要再试一次。</small>
+      (retry ? '' : tip) +
+      `<h3>上次的检查还适用吗？</h3><small>只改写结果会变的那一项。其余检查会保留，改完要再试一次。</small>
       <ol class="items revisions">${v.checks.map((item, i) => `<li>${checkEditor(item, i)}</li>`).join('')}</ol>
       <details><summary>上一次实际测出了什么？</summary><blockquote>${esc(v.observed)}</blockquote><p>先看当前的数据，再重做上次的操作。想想这次应该变化多少，哪些结果必须和原来一样。</p></details>` +
       field(
@@ -451,7 +487,7 @@ function lesson() {
         2,
         800,
       ) +
-      `<details><summary>卡住了，给我一个提示</summary><p>给记账本加总笔数，可以多记一笔，看看笔数怎么变。如果改成允许负数退款，之前用来检查负数的例子应该怎样改？</p></details>` +
+      `<details id="exampleTip"><summary>卡住了，给我一个提示</summary>${retry ? tip : ''}<p>给记账本加总笔数，可以多记一笔，看看笔数怎么变。如果改成允许负数退款，之前用来检查负数的例子应该怎样改？</p></details>` +
       advice() +
       actions(
         btn('changeNext', '核对并交给 AI →', 'primary'),
@@ -507,7 +543,9 @@ function lesson() {
             : '请另一个人试用这一版，观察他能否独自完成关键操作。'
           : v.mode === 1
             ? '接下来加一项自己需要的功能，练习独立指挥 AI。'
-            : '试着换一个用途，从空白项目开始。',
+            : suggestRetry(v)
+              ? '作品已经可以交付。想练习自己下指令，可以收起提示再改一版。'
+              : '试着换一个用途，从空白项目开始。',
       ) +
       `<blockquote>${esc(v.observed)}</blockquote>` +
       actions(btn('download', '下载可运行 HTML', 'primary'), btn('share', '发布试用链接', 'light')) +
@@ -515,14 +553,24 @@ function lesson() {
       (independentProject(p)
         ? `${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}${btn('trial', v.trial ? '修改试用记录' : '记录他人试用', 'light')}`
         : '') +
-      `<div class="hint">${v.reflection ? `<strong>${esc(v.reflection.support)} · 下次可以这样练</strong><br>${esc(practiceNext(p, v))}` : esc(practiceQuestion(v))}${btn('reflect', v.reflection ? '查看或修改复盘' : '用自己的话复盘', 'light')}</div>` +
+      practicePanel(v) +
       actions(
         btn(
           'change',
-          v.mode === 1 ? '我来指挥 AI 改版 →' : '再改一版',
-          v.mode === 1 ? 'primary' : 'light',
+          v.mode === 1
+            ? '我来指挥 AI 改版 →'
+            : v.mode === 2 && suggestRetry(v)
+              ? '带着提示再改一版'
+              : '再改一版',
+          v.mode === 1 && !suggestRetry(v) ? 'primary' : 'light',
         ),
-        v.mode !== 1 ? btn('independent', '独立做新项目 →', 'primary') : '',
+        v.mode !== 1
+          ? btn(
+              'independent',
+              suggestRetry(v) ? '换个题目，独立做新项目 →' : '独立做新项目 →',
+              suggestRetry(v) ? 'light' : 'primary',
+            )
+          : '',
         btn('notes', '开发笔记', 'quiet'),
       );
   }
@@ -611,7 +659,7 @@ function applyAnswer(type, text, source) {
     const message = text?.trim();
     if (!message || message.length > 600 || /<html|```/i.test(message))
       throw Error('请让模型只给一个简短的追问。');
-    (p.hints ??= []).push({ text: message, source, mode: p.mode, stage: p.stage, version: p.current });
+    recordQuestion(p, message, source);
     close();
     save();
     $('.advice').outerHTML = advice();
@@ -628,13 +676,18 @@ function applyAnswer(type, text, source) {
     Object.assign(p, plan);
     delete p.guideDraft;
     p.planSource = source;
+    p.practice = { start: 'model', questions: 0 };
   } else {
     const sourceHtml = readHtml(text);
     if (
       independentProject(p) &&
       projects.some((x) => x !== p && x.versions.some((v) => v.html.trim() === sourceHtml.trim()))
     )
-      throw Error('这个程序已经做过了。请让 AI 根据新项目的目标重新生成。');
+      throw Error(
+        p.repeat
+          ? '这次的代码和旧作品相同。请换一种做法，按你这次的要求重新生成。'
+          : '这个程序已经做过了。请让 AI 根据新项目的目标重新生成。',
+      );
     const sample = sourceHtml.trim() === playback.trim();
     if (sample && p.mode !== 1)
       throw Error('请用你自己的要求生成新程序。记账本示范只能用于第一次练习。');
@@ -702,7 +755,7 @@ function testResult(v) {
 function notes() {
   popup(
     '开发笔记',
-    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessonName(p, h) + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessonName(p, v))} · ${v.passed ? '已验收' : v.issue ? '发现问题' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${v.changes?.length ? `<blockquote>${esc(changeNote(v.changes))}</blockquote>` : ''}${bullets(v.checks)}<p>${esc(testResult(v))}</p>${v.reflection ? `<pre>${esc(reflectionNote(v))}</pre>` : ''}${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
+    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessonName(p, h) + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessonName(p, v))} · ${v.passed ? '已验收' : v.issue ? '发现问题' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><small>${esc(practiceLine(v))}</small><pre>${esc(v.command)}</pre>${v.changes?.length ? `<blockquote>${esc(changeNote(v.changes))}</blockquote>` : ''}${bullets(v.checks)}<p>${esc(testResult(v))}</p>${v.reflection ? `<pre>${esc(reflectionNote(v))}</pre>` : ''}${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
   );
 }
 function versions() {
@@ -873,7 +926,7 @@ async function action(op, b) {
   if (op === 'report')
     return popup(
       '三次练习摘要',
-      `<p>查看这台设备上各个项目的练习情况。下载前请核对内容，摘要只列出项目编号、版本和练习结果，不包含你写的文字。</p><pre>${esc(practiceReport(projects))}</pre>` +
+      `<p>摘要包含本浏览器所有项目的编号、版本、练习方式、提示和结果，不包含你写的文字。下载前请核对。</p><pre>${esc(practiceReport(projects))}</pre>` +
         btn('exportReport', '下载练习摘要', 'primary'),
     );
   if (op === 'exportReport')
@@ -910,13 +963,17 @@ async function action(op, b) {
     case 'planNext':
       for (const f of ['title', 'first', 'steps', 'checks']) p[f] = requireValue(f);
       if (p.mode === 1) p.answer = requireValue('answer');
-      if (new Set(lines(p.steps)).size < 2 || new Set(lines(p.checks)).size < 2)
-        throw Error('请分行写出至少两个步骤和两项不同的验收办法。');
+      checkPlan(p);
       if (p.mode === 1) p.command = demonstration(p);
       p.stage = 'prompt';
       break;
     case 'change':
-      revision(p);
+    case 'retryChange':
+      revision(p, op === 'retryChange');
+      break;
+    case 'retryProject':
+      p = retryProject(p);
+      projects.push(p);
       break;
     case 'editCheck':
     case 'undoCheck': {
@@ -949,8 +1006,7 @@ async function action(op, b) {
       return invoke('ask');
     case 'build': {
       p.command = requireValue('command');
-      const question = p.mode === 2 && !p.fix && changeQuestion(p.command);
-      if (question) throw Error(question);
+      checkCommand(p);
       save();
       return invoke('build');
     }
@@ -1026,6 +1082,7 @@ async function action(op, b) {
           ...p.versions.map((x, j) =>
             [
               `第 ${j + 1} 版 · ${x.source}`,
+              practiceLine(x),
               x.command,
               changeNote(x.changes),
               '验收要求',
@@ -1104,6 +1161,16 @@ document.addEventListener('click', async (event) => {
 document.addEventListener('change', (e) => {
   if (e.target.id === 'provider') providerFields();
 });
+document.addEventListener(
+  'toggle',
+  (e) => {
+    if (e.target.id === 'exampleTip' && e.target.open && p?.stage === 'change' && p.practice) {
+      p.practice.example = true;
+      save();
+    }
+  },
+  true,
+);
 document.addEventListener('input', (e) => {
   if (!p) return;
   const { id, value } = e.target;

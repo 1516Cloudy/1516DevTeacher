@@ -3,10 +3,53 @@ export const lessons = ['跟着做出软件', '自己指挥 AI 改版', '独立�
 // A revision uses mode 2 even on a learner's independent project. The first
 // version identifies that project in both existing and new browser records.
 export const independentProject = (p) => (p.versions[0]?.mode ?? p.mode) === 3;
-export const lessonName = (p, v = p) =>
-  independentProject(p) && v.mode === 2 ? '独立项目改版' : lessons[v.mode - 1];
+export const lessonName = (p, v = p) => {
+  if (p.repeat) return v.mode === 2 ? '原题重练改版' : '原题重练';
+  return independentProject(p) && v.mode === 2 ? '独立项目改版' : lessons[v.mode - 1];
+};
 export const trialOutcomes = ['独立完成', '提示后完成', '未完成'];
 export const supportLevels = ['自己完成', '听过提示后自己完成', '有人替我完成了部分步骤'];
+const starts = new Map([
+  ['example', '示例方案'],
+  ['walk', '分步回答'],
+  ['model', 'AI 拆解'],
+  ['blank', '空白方案'],
+  ['change', '空白改版'],
+  ['retry', '收起提示再改'],
+  ['new', '空白新项目'],
+  ['repeat', '原题重练'],
+]);
+// A practice run starts with a plan or revision. Repairs keep the same context.
+// Older drafts have no starting point, so their prior help remains unknown.
+export function recordQuestion(p, text, source) {
+  (p.hints ??= []).push({ text, source, mode: p.mode, stage: p.stage, version: p.current });
+  if (p.practice) p.practice.questions++;
+}
+function validPractice(a) {
+  return starts.has(a?.start) && Number.isSafeInteger(a.questions) && a.questions >= 0;
+}
+export function practiceLine({ practice }) {
+  if (!validPractice(practice)) return '本次练习 · 起步方式和提示未记录';
+  return `本次练习 · ${starts.get(practice.start)} · 教练追问 ${practice.questions} 次${practice.example === true ? ' · 看过示例提示' : ''}`;
+}
+export function suggestRetry({ replay, reflection, practice }) {
+  return (
+    !replay &&
+    (reflection?.support === supportLevels[2] ||
+      reflection?.support === supportLevels[1] ||
+      (validPractice(practice) && (practice.questions > 0 || practice.example === true)))
+  );
+}
+export function retryProject(p) {
+  const v = p.versions[p.current];
+  if (p.stage !== 'done' || !v?.passed || v.replay || v.mode === 2)
+    throw Error('请先验收自己生成的第一版或新项目。');
+  const fresh = project(p.idea, independentProject(p), { blank: true });
+  if (v.mode === 1) return fresh;
+  fresh.practice.start = 'repeat';
+  fresh.repeat = true;
+  return fresh;
+}
 export function reflect(p, support, takeaway) {
   const v = p.versions[p.current];
   if (!v?.passed || p.stage !== 'done') throw Error('请先完成这一版的验收。');
@@ -24,12 +67,16 @@ export function practiceQuestion(v) {
 }
 export function practiceNext(p, v) {
   if (v.replay) return '这次练的是验收。接下来自己写一项改动，让 AI 生成新版本。';
-  if (independentProject(p) && v.trial && v.trial.outcome !== trialOutcomes[0])
-    return '找出试用者第一次犹豫的地方。把它写成一次改动，改好后再让别人试一次。';
   if (v.reflection?.support === supportLevels[2])
     return '挑出别人替你做的那一步，先合上笔记自己重做，再对照两次结果。';
   if (v.reflection?.support === supportLevels[1])
     return '回想当时的提示，把它改写成自己能问的问题。下次发指令前先问自己一遍。';
+  if (suggestRetry(v))
+    return v.mode === 2
+      ? '这次看过提示。下一版先自己写指令和检查，写完再看提示。'
+      : '试着只看题目，自己重新拆步骤、写指令和验收办法。';
+  if (independentProject(p) && v.trial && v.trial.outcome !== trialOutcomes[0])
+    return '找出试用者第一次犹豫的地方。把它写成一次改动，改好后再让别人试一次。';
   if (independentProject(p))
     return v.trial
       ? '换一个用途，从空白项目开始。先写自己的步骤和验收办法，再打开笔记对照。'
@@ -52,12 +99,13 @@ export function practiceReport(projects) {
     '1516软件教练 · 三次练习摘要',
     '本浏览器的练习记录。开发帮助由学员自评，他人试用由学员记录，两者分开看。',
     '版本通过自测不代表学员已掌握。手动导入的来源及实际操作需现场核对。',
+    '修复沿用本次练习的提示记录。收到追问不等于有人代做，未请求追问也无法证明独立完成。',
   ];
   projects.forEach((p, i) => {
     const independent = independentProject(p);
     const questions = Array.isArray(p.hints) ? p.hints.length : 0;
     report.push(
-      `\n项目 ${i + 1} · ${independent ? '独立项目' : '跟练项目'} · 收到教练追问 ${questions} 次`,
+      `\n项目 ${i + 1} · ${p.repeat ? '原题重练' : independent ? '独立项目' : '跟练项目'} · 收到教练追问 ${questions} 次`,
     );
     if (!p.versions.length) report.push('尚无可试用的版本');
     p.versions.forEach((v, j) => {
@@ -67,6 +115,7 @@ export function practiceReport(projects) {
       const outcome = v.trial?.outcome;
       report.push(
         `第 ${j + 1} 版${j === p.current ? '（当前）' : ''} · ${lessonName(p, v)} · ${versionSource(v)} · ${state} · ${checks} 项检查`,
+        `  ${practiceLine(v)}`,
       );
       if (!v.passed) return;
       report.push(
@@ -165,8 +214,8 @@ export const lines = (text) =>
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
-export function project(idea, independent = false) {
-  const preset = !independent && examples.find((e) => e.idea === idea);
+export function project(idea, independent = false, { blank = false } = {}) {
+  const preset = !independent && !blank && examples.find((e) => e.idea === idea);
   return {
     id: crypto.randomUUID(),
     idea,
@@ -182,30 +231,32 @@ export function project(idea, independent = false) {
     versions: [],
     current: -1,
     base: -1,
+    practice: { start: independent ? 'new' : preset ? 'example' : 'blank', questions: 0 },
     ...preset,
   };
 }
-export function progress(projects) {
+// These are the latest self-tested artifacts in each lesson, not a skill score.
+export function practiceResults(projects) {
   const complete = (v, mode) => v.passed && v.mode === mode && !v.replay;
-  const changed = projects.filter(
-    (p) => p.versions.some((v) => complete(v, 2)) && p.versions.some((v) => v.mode === 1 && v.passed),
-  );
+  const latest = (list, mode, include = () => true) =>
+    list
+      .flatMap((p) => p.versions)
+      .filter((v) => complete(v, mode) && include(v))
+      .sort((a, b) => (b.accepted ?? b.at) - (a.accepted ?? a.at))[0];
   const earlier = projects.filter((p) => p.versions.some((v) => v.mode === 1));
-  if (
-    changed.length &&
-    projects.some(
-      (b) =>
-        !earlier.some((a) => a.idea.trim() === b.idea.trim()) &&
-        b.versions.some(
-          (v) =>
-            complete(v, 3) &&
-            !earlier.some((a) => a.versions.some((x) => x.html.trim() === v.html.trim())),
-        ),
-    )
-  )
-    return 3;
-  if (changed.length) return 2;
-  return projects.some((p) => p.versions.some((v) => complete(v, 1))) ? 1 : 0;
+  const first = latest(earlier, 1);
+  const changed = latest(
+    earlier.filter((p) => p.versions.some((v) => v.mode === 1 && v.passed)),
+    2,
+  );
+  if (!changed) return [first];
+  const ideas = new Set(earlier.map((a) => a.idea.trim()));
+  const code = new Set(earlier.flatMap((a) => a.versions.map((v) => v.html.trim())));
+  const fresh = projects.filter((p) => !p.repeat && !ideas.has(p.idea.trim()));
+  return [first, changed, latest(fresh, 3, (v) => !code.has(v.html.trim()))];
+}
+export function progress(projects, [first, changed, fresh] = practiceResults(projects)) {
+  return fresh ? 3 : changed ? 2 : first ? 1 : 0;
 }
 // Only flag stand-alone filler. A precise instruction can be as short as “加撤销”.
 const compact = (text) => text.replace(/\s/g, '').replace(/[，、。！？,.!?]+$/g, '');
@@ -228,6 +279,29 @@ export function vagueCheck(check) {
       text,
     )
   );
+}
+export function checkPlan(p) {
+  const steps = lines(p.steps).map(compact);
+  const tests = lines(p.checks);
+  if (new Set(steps.filter(Boolean)).size < 2 || new Set(tests.map(compact)).size < 2)
+    throw Error('请分行写出至少两个步骤和两项不同的验收办法。');
+  const missing = tests.findIndex(vagueCheck);
+  if (missing !== -1)
+    throw Error(`第 ${missing + 1} 项还无法照着试。你做什么，看到什么结果才算做对？`);
+}
+export function checkCommand(p) {
+  if (p.fix) return;
+  if (p.mode === 2) {
+    const question = changeQuestion(p.command);
+    if (question) throw Error(question);
+  }
+  if (
+    p.mode === 3 &&
+    /^(?:请)?(?:帮我|给我)?(?:做|写|实现|开发|生成)(?:一下|一个|出来)?(?:吧)?$/.test(
+      compact(p.command),
+    )
+  )
+    throw Error('你希望 AI 先实现哪个操作？写下操作后应出现的结果。');
 }
 export function draftChanges(p) {
   return p.versions[p.current].checks.flatMap((before, index) =>
@@ -271,6 +345,7 @@ export function changeNext(p, command, test) {
 function clearDraft(p) {
   delete p.checkDraft;
   delete p.newCheck;
+  delete p.practice;
 }
 export function restore(p, i) {
   const old = p.versions[i];
@@ -363,10 +438,11 @@ export function readHtml(text) {
     throw Error('没有找到可操作的界面。请让模型补全 body 和交互功能。');
   return html;
 }
-export function revision(p) {
+export function revision(p, retry = false) {
   const v = p.versions[p.current];
   if (!v?.passed) throw Error('请先验收当前版本。');
   clearDraft(p);
+  p.practice = { start: retry ? 'retry' : 'change', questions: 0 };
   p.mode = 2;
   p.stage = 'change';
   p.command = '';
@@ -382,6 +458,7 @@ export function addVersion(p, text, source, replay = false) {
   const checks = lines(p.checks);
   if (!checks.length || !p.command.trim()) throw Error('请先确定开发指令和验收办法。');
   const changes = p.mode === 2 && !p.fix && p.versions[p.current] ? draftChanges(p) : [];
+  const practice = p.fix ? p.versions[p.current]?.practice : p.practice;
   p.versions.push({
     html,
     source,
@@ -389,6 +466,7 @@ export function addVersion(p, text, source, replay = false) {
     mode: p.mode,
     command: p.command,
     checks,
+    ...(practice ? { practice: { ...practice } } : {}),
     ...(changes.length ? { changes } : {}),
     passed: false,
     observed: '',
