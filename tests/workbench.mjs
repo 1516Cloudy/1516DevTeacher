@@ -136,6 +136,13 @@ async function exercise(playback) {
   fill('feedback', feedback);
   await click('fix');
   check($('#command').value.includes(feedback), '修复指令未保留用户反馈');
+  await click('notes');
+  const failed = $('#modal details');
+  check(
+    failed.textContent.includes(feedback) && failed.querySelector('summary').textContent.includes('发现问题'),
+    '有问题的版本应记录修复前的观察',
+  );
+  await click('close');
   await click('build');
   await answer(counter);
   await accept(2, '初始为零，点击两次显示二');

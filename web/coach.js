@@ -587,10 +587,16 @@ async function invoke(type) {
     controller = null;
   }
 }
+function testResult(v) {
+  const observation = v.observed?.trim();
+  const issue = v.issue && `发现问题 · ${v.issue}`;
+  if (observation === v.issue) return issue || '待试用';
+  return [observation, issue].filter(Boolean).join('\n') || '待试用';
+}
 function notes() {
   popup(
     '开发笔记',
-    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessons[h.mode - 1] + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessons[v.mode - 1])} · ${v.passed ? '已验收' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(v.observed || '还没记录试用结果')}</p>${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
+    `<h3>${esc(p.title)}</h3><blockquote>${esc(p.idea)}</blockquote>${p.planSource ? `<small>方案来自 ${esc(p.planSource)}，由你确认</small>` : ''}<p>${esc(p.first)}</p>${p.priorDecisions ? `<blockquote>${esc(p.priorDecisions)}</blockquote>` : ''}${p.answer ? `<p>${esc(p.question)}<br>${esc(p.answer)}</p>` : ''}${bullets(lines(p.steps))}${p.hints?.length ? '<h3>我请教过的问题</h3>' + bullets(p.hints.map((h) => lessons[h.mode - 1] + ' · ' + h.text)) : ''}${p.versions.map((v, i) => `<details><summary>第 ${i + 1} 版 · ${esc(lessons[v.mode - 1])} · ${v.passed ? '已验收' : v.issue ? '发现问题' : '待验收'}</summary><p>${esc(v.source)} · ${fmt(v.at)}</p><pre>${esc(v.command)}</pre>${bullets(v.checks)}<p>${esc(testResult(v))}</p>${v.trial ? `<blockquote>${esc(trialNote(v))}</blockquote>` : ''}</details>`).join('')}<p>下次开始时，先想清楚给谁用、做一件什么事、怎样试出对错，再告诉模型哪些功能要保留。</p>${btn('exportNotes', '下载笔记', 'light')}`,
   );
 }
 function versions() {
@@ -844,7 +850,7 @@ async function action(op, b) {
         field(
           '做了什么，应该怎样，实际怎样',
           'feedback',
-          v.observed,
+          v.issue || v.observed,
           '写下能再次遇到同一问题的操作',
           4,
         ) +
@@ -853,6 +859,7 @@ async function action(op, b) {
       );
     case 'fix':
       p.fix = requireValue('feedback');
+      v.issue = p.fix;
       p.command = `请复现并修复这个问题，保留其他行为。\n${p.fix}\n${$('#error').value.trim()}\n修复后请重新检查原有验收要求。`;
       p.stage = 'prompt';
       break;
@@ -885,7 +892,7 @@ async function action(op, b) {
           ...(p.hints || []).map((h) => lessons[h.mode - 1] + ' · 教练追问\n' + h.text),
           ...p.versions.map(
             (x, j) =>
-              `第 ${j + 1} 版 · ${x.source}\n${x.command}\n验收要求\n${x.checks.join('\n')}\n实测\n${x.observed || '待试用'}${x.trial ? '\n' + trialNote(x) : ''}`,
+              `第 ${j + 1} 版 · ${x.source}\n${x.command}\n验收要求\n${x.checks.join('\n')}\n实测\n${testResult(x)}${x.trial ? '\n' + trialNote(x) : ''}`,
           ),
         ].join('\n\n'),
         'text/plain',

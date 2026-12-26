@@ -63,6 +63,17 @@ function bootstrap(initial, limit) {
     if (!warned) report('已拦截不允许的操作。请使用离线资源，避免外部请求、跳转或动态执行代码。');
     warned = true;
   });
+  // The sandbox also prevents native submit events. Run the app's local
+  // handlers for submit buttons without granting form or navigation access.
+  window.addEventListener('click', event => {
+    if (event.defaultPrevented) return;
+    const submitter = event.target?.closest?.('button,input');
+    const form = submitter?.form;
+    if (!form || !['submit', 'image'].includes(submitter.type) || submitter.matches(':disabled')) return;
+    event.preventDefault();
+    if (!form.noValidate && !submitter.formNoValidate && !form.reportValidity()) return;
+    form.dispatchEvent(new SubmitEvent('submit', {bubbles: true, cancelable: true, submitter}));
+  });
   // CSP connect-src alone does not constrain all peer-connection APIs.
   for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) {
     if (name in window) Object.defineProperty(window, name, {value: undefined, configurable: false, writable: false});
