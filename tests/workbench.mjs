@@ -58,7 +58,7 @@ async function exercise(playback) {
   async function accept(expected, note) {
     const checks = document.querySelectorAll('.tests input');
     check(checks.length === expected && $('#canvas iframe'), '验收清单或预览缺失');
-    for (const item of checks) item.click();
+    for (const item of checks) if (!item.checked) item.click();
     fill('observed', note);
     // The sandbox's ready signal can arrive after its frame appears.
     await until(() => {
@@ -444,6 +444,10 @@ async function exercise(playback) {
   check($('#modal').open && $('#issue').textContent.includes('复现'), '修复前应追问具体操作和结果');
   const feedback = '打开后显示一，应该从零开始。';
   fill('feedback', feedback);
+  fill('retest', '打开时是零！');
+  await click('fix');
+  check($('#modal').open && $('#issue').textContent.includes('留空'), '已有的例子可以留空');
+  fill('retest', '');
   await click('fix');
   check($('#command').value.includes(feedback), '修复指令未保留用户反馈');
   await click('notes');
@@ -455,6 +459,16 @@ async function exercise(playback) {
   await click('close');
   await click('build');
   await answer(counter);
+  check($('#previousIssue').textContent.includes(feedback), '复测时应能对照原问题');
+  for (const item of document.querySelectorAll('.tests input')) item.click();
+  fill('observed', '初始为零，点击两次显示二');
+  await until(() => {
+    if ($('#toast').textContent.includes('上次出错')) return true;
+    button('pass')?.click();
+    return false;
+  }, '没有新增例子时仍应单独确认复测');
+  check(button('pass') && !$('#confirmedFix').checked, '不应自动勾选或放行未复测的版本');
+  $('#confirmedFix').click();
   await accept(2, '初始为零，点击两次显示二');
   const repaired = {
     outcome: '提示后完成',
@@ -698,6 +712,7 @@ async function exercise(playback) {
     '第一课应当用学员自己的决定逐项解释开发指令',
   );
   await home(2);
+  const timerId = $('.shelf .project').dataset.id;
 
   // Return to the version that needed help. A retry starts a separate project.
   const originalId = button('openCurrent').dataset.id;
@@ -753,6 +768,51 @@ async function exercise(playback) {
     '应分别记录原项目与重练结果，摘要不应泄露题目',
   );
   await click('close');
+  $(`.shelf .project[data-id="${timerId}"]`).click();
+  await tick();
+  await click('build');
+  const timer = '<!doctype html><html><body><button>开始计时</button></body></html>';
+  await answer(timer);
+  const early = '刚好到 60 秒就出现提醒，应该超过 60 秒才提醒。';
+  const boundary = '计时刚好到 60 秒时不提醒';
+  fill('observed', early);
+  await click('repair');
+  check($('#feedback').value === early && !$('#retest').value, '保留故障，留给学员自己写检查');
+  fill('retest', '刚好 60 秒时不提醒');
+  fill('error', '可删掉的运行提示');
+  await click('fix');
+  fill('command', $('#command').value.replace('可删掉的运行提示', ''));
+  await click('back');
+  check(
+    $('#feedback').value === early && $('#retest').value === '刚好 60 秒时不提醒' && !$('#error').value,
+    '返回修改应保留问题与例子，并尊重已删除的运行提示',
+  );
+  fill('retest', boundary);
+  await click('fix');
+  check(
+    [boundary, ...checks.split('\n')].every((s) => $('#repairReview').innerText.includes(s)),
+    '发送前应能核对新旧检查',
+  );
+  await click('build');
+  check(
+    $('#outgoing').value.includes(early) && $('#outgoing').value.endsWith(`${boundary}\n${checks}`),
+    '应带上原问题和更新后的检查',
+  );
+  await answer(timer.replace('开始计时', '开始倒计时'));
+  check(
+    $('#previousIssue').innerText.includes(early) && !$('#confirmedFix') &&
+      checklist().join('\n') === `${boundary}\n${checks}`,
+    '复测时应单独展示上次问题，并把新增例子放在第一项',
+  );
+  for (const item of [...document.querySelectorAll('.tests input')].slice(1)) item.click();
+  fill('observed', '两秒和第 61 秒均按预期显示。');
+  await click('pass');
+  check(button('pass') && !button('download'), '只核对原来的两项不应通过');
+  await accept(3, '两秒显示 2，刚好 60 秒不提醒，61 秒才提醒。');
+  await click('change');
+  check($('.revisions').textContent.includes(boundary), '后续改版应保留新增检查');
+  await click('cancelChange');
+  await click('home');
   const projects = JSON.parse(localStorage.getItem(storageKey));
   projects[0].title = '另一个标签页保存的标题';
   const newer = JSON.stringify(projects);

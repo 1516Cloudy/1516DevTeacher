@@ -381,10 +381,36 @@ const failedCheck = (text) =>
   /^(?:失败|有问题|出错|报错|不行|不能用|没通过|未通过|不符合预期)了?$/.test(compact(text));
 export function checkIssue(text) {
   if (
+    !compact(text) ||
     failedCheck(text) ||
     /^(?:请)?(?:帮我)?(?:修|修复|改好|解决)(?:下|一下)?吧?$/.test(compact(text))
   )
     throw Error('请补充复现步骤。点了什么，原本应该看到什么，实际又看到了什么？');
+}
+export function repairNext(p, feedback, retest = '', error = '') {
+  const v = p.versions[p.current];
+  if (p.stage !== 'test' || !v || v.passed) throw Error('请先试用待验收的版本。');
+  const issue = feedback.trim();
+  const check = retest.trim();
+  checkIssue(issue);
+  if (check) {
+    if (/[\r\n]/.test(check) || vagueCheck(check) || failedCheck(check))
+      throw Error('请写一个可以重试的例子。做什么操作，看到什么结果才算修好了？');
+    if (compact(check) === compact(issue))
+      throw Error('把故障留在上面。这里写下操作和正确结果，供以后改版时再试。');
+    if (v.checks.some((item) => compact(item) === compact(check)))
+      throw Error('清单里已有这项检查。可以留空，修好后再试原来的例子。');
+  }
+  v.issue = p.fix = issue;
+  p.repairDraft = { check, error: error.trim() };
+  p.checks = [check, ...v.checks].filter(Boolean).join('\n');
+  p.command = [
+    '请复现并修复这个问题，保留其他行为。',
+    issue,
+    p.repairDraft.error,
+    '修复后请重新检查本次验收要求。',
+  ].filter(Boolean).join('\n');
+  p.stage = 'prompt';
 }
 export function draftChanges(p) {
   return p.versions[p.current].checks.flatMap((before, index) =>
@@ -428,6 +454,7 @@ export function changeNext(p, command, test) {
 function clearDraft(p) {
   delete p.checkDraft;
   delete p.newCheck;
+  delete p.repairDraft;
   delete p.practice;
 }
 export function restore(p, i) {
@@ -549,6 +576,8 @@ export function addVersion(p, text, source, replay = false) {
     mode: p.mode,
     command: p.command,
     checks,
+    // A restored parent can be repaired again with different feedback.
+    ...(p.fix ? { repair: { issue: p.fix, check: p.repairDraft?.check || '' } } : {}),
     ...(practice ? { practice: { ...practice } } : {}),
     ...(changes.length ? { changes } : {}),
     passed: false,
@@ -562,12 +591,14 @@ export function addVersion(p, text, source, replay = false) {
   p.stage = 'test';
   p.fix = '';
 }
-export function pass(p, actual, checked, ready, error) {
+export function pass(p, actual, checked, ready, error, confirmedFix = false) {
   const v = p.versions[p.current];
   if (!v || p.stage !== 'test' || !ready || error) throw Error('预览尚未就绪或有运行错误，请先处理。');
   const result = compact(actual);
   if (failedCheck(actual))
     throw Error('请点「发现问题，去修复」，写下你做了什么、原本期待什么、实际看到了什么。');
+  if (v.repair && !v.repair.check && !confirmedFix)
+    throw Error('请照着上次出错的操作再试一次，确认问题已解决后勾选。');
   if (vagueCheck(actual) || /^(?:成功了?|完成了?|测试通过|都正常|没有问题|OK)$/i.test(result))
     throw Error('请写下一次实际操作和看到的结果。比如，点了什么按钮，哪个数字或提示变了？');
   if (checked !== v.checks.length || actual.trim().length < 2)

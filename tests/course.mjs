@@ -35,6 +35,7 @@ const {
   readPlan,
   recordQuestion,
   reflect,
+  repairNext,
   restore,
   retryProject,
   revision,
@@ -59,7 +60,7 @@ function guided(replay = false) {
   return p;
 }
 function accept(p) {
-  pass(p, '  实测符合所有预期  ', p.versions[p.current].checks.length, true, '');
+  pass(p, '  实测符合所有预期  ', p.versions[p.current].checks.length, true, '', true);
 }
 function independent(html, idea = examples[1].idea) {
   const p = project(idea, true);
@@ -103,6 +104,74 @@ test('发送前复查改版和独立开发指令，允许简短具体的要求�
   for (const text of ['有问题', '修一下！', '请帮我修复', '出错了'])
     assert.throws(() => checkIssue(text), /复现步骤/);
   assert.doesNotThrow(() => checkIssue('输入负数点击保存，应该提示有问题，实际记录成功。'));
+});
+
+test('从一次失败提炼新检查，后续改版保留例子，去掉原故障和运行提示', () => {
+  const p = guided();
+  const before = structuredClone(p);
+  const old = p.versions[0].checks;
+  const issue = '记 0.10 和 0.20 元应增加 0.30 元，实际增加 0.00 元。';
+  const check = '记 0.10 和 0.20 元，合计增加 0.30 元';
+  for (const [feedback, item] of [
+    ['', check], ['有问题', check], [issue, '验证'], [issue, '失败'],
+    [issue, `${check}\n再试一次`], [issue, issue], [issue, old[0].replaceAll(' ', '') + '！'],
+  ]) {
+    assert.throws(() => repairNext(p, feedback, item));
+    assert.deepEqual(p, before);
+  }
+  repairNext(p, issue, check, '运行提示原文');
+  assert.equal(p.stage, 'prompt');
+  assert.deepEqual(old, before.versions[0].checks);
+  assert.deepEqual(lines(p.checks), [check, ...old]);
+  const prompt = buildPrompt(p).prompt;
+  assert.ok(prompt.includes(issue) && prompt.includes('运行提示原文'));
+  assert.ok(prompt.endsWith([check, ...old].join('\n')));
+  const draft = structuredClone(p);
+  assert.throws(() => addVersion(p, first, '模型'));
+  assert.deepEqual(p, draft);
+  addVersion(p, page('<button>小数加法</button>'), '模型');
+  const fixed = p.versions[1];
+  assert.deepEqual(fixed.repair, { issue, check });
+  assert.equal(p.repairDraft, undefined);
+  assert.throws(() => pass(p, '确认整数和负数', old.length, true, ''), /逐项/);
+  assert.equal(fixed.passed, false);
+  pass(p, '两笔小数合计 0.30 元，整数、负数和刷新也符合预期', old.length + 1, true, '');
+  assert.throws(() => repairNext(p, issue, check));
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  const next = buildPrompt(p).prompt;
+  assert.ok(next.endsWith([extraCheck, check, ...old].join('\n')));
+  for (const raw of [issue, '运行提示原文']) assert.ok(!next.includes(raw));
+  for (const raw of [issue, check, '运行提示原文']) assert.ok(!practiceReport([p]).includes(raw));
+  addVersion(p, changed, '模型');
+  assert.equal(p.versions[2].repair, undefined);
+  pass(p, '能撤销，小数合计正确', old.length + 2, true, '');
+});
+
+test('已有检查时须单独确认重试，恢复旧版或再次修复不串用问题和草稿', () => {
+  const p = guided();
+  const issue = '输入负数仍保存成功。';
+  const next = '刷新后账目消失。';
+  const old = [...p.versions[0].checks];
+  repairNext(p, issue, ' ');
+  addVersion(p, page('<button>拒绝负数</button>'), '模型');
+  const fixed = p.versions[1];
+  assert.deepEqual(fixed.checks, old);
+  assert.throws(() => pass(p, '整数合计正确', old.length, true, ''), /上次出错/);
+  assert.equal(fixed.passed, false);
+  repairNext(p, next);
+  addVersion(p, page('<button>保存正数</button>'), '模型');
+  assert.deepEqual(p.versions[2].repair, { issue: next, check: '' });
+  restore(p, 0);
+  repairNext(p, '输 0 后多了一条记录。', '记 0 元时提示必须大于零');
+  restore(p, 1);
+  assert.equal(p.fix, '');
+  assert.equal(p.repairDraft, undefined);
+  assert.equal(p.command, fixed.command);
+  assert.deepEqual(lines(p.checks), old);
+  assert.equal(fixed.repair.issue, issue);
+  assert.equal(fixed.issue, next);
+  pass(p, '负数已被拒绝，刷新后记录在', old.length, true, '', true);
 });
 
 test('分步引导只使用学员给出的界面、规则、保存和测试决定', () => {

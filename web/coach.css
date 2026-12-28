@@ -692,7 +692,8 @@ input[type='checkbox'] {
   accent-color: var(--green);
   margin: 3px 0;
 }
-.tests label {
+.tests label,
+.confirm-fix {
   margin: 0;
   padding: 12px 5px;
   display: flex;
@@ -702,7 +703,8 @@ input[type='checkbox'] {
   cursor: pointer;
   border-bottom: 1px solid var(--line);
 }
-.tests label:has(:checked) {
+.tests label:has(:checked),
+.confirm-fix:has(:checked) {
   color: var(--green);
   background: #f3f9f4;
 }

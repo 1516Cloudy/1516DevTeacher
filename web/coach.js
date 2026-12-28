@@ -26,7 +26,7 @@ import {
   project,
   checkPlan,
   checkCommand,
-  checkIssue,
+  repairNext,
   coachPrompt,
   planPrompt,
   readPlan,
@@ -568,15 +568,21 @@ function advice() {
   return `<div class="advice">${ask}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${question}</div>`;
 }
 function promptReview() {
+  if (p.fix) {
+    const note = p.repairDraft?.check
+      ? '第一项是你刚写的例子。这次修好后再试，下次改版也会保留。'
+      : '修好后先重做出错的操作，再核对原来的检查。';
+    return `<details open id="repairReview"><summary>修好后怎么试？</summary>
+      <small>${note}</small>${bullets(lines(p.checks))}</details>`;
+  }
   if (p.mode === 2) {
     const changes = draftChanges(p);
     return `${changes.length ? `<blockquote>${esc(changeNote(changes))}</blockquote>` : ''}
       <details open><summary>这次要通过的检查</summary>${bullets(lines(p.checks))}
       <small>核对每一项，想想有没有两项要求会让 AI 做出相反的结果。</small></details>`;
   }
-  if (p.mode !== 1 || p.fix) {
+  if (p.mode !== 1) {
     const reused =
-      !p.fix &&
       !p.repeat &&
       projects.some(
         (x) =>
@@ -599,6 +605,41 @@ function promptReview() {
     <h3>按实际操作顺序拆开任务</h3>${bullets(lines(p.steps))}
     <h3>提前写下可以验证的结果</h3>${bullets(lines(p.checks))}
     <p>合上这段说明，在下面的指令里找出那条规则和检验它的例子。如果缺了一项，返回上一步补全。</p></details>`;
+}
+function repairPanel(v, draft) {
+  const guided = p.mode === 1;
+  popup(
+    '告诉 AI 哪里需要修复',
+    field(
+      '做了什么，应该怎样，实际怎样',
+      'feedback',
+      v.issue || v.observed,
+      '写下能再次遇到同一问题的操作',
+      3,
+    ) +
+      field('运行提示 · 可删改', 'error', draft?.error ?? runtimeError, '没有则留空', 1) +
+      `<details><summary>原来的检查能发现这个问题吗？</summary>${bullets(v.checks)}</details>` +
+      field(
+        '补一项检查 · 清单已有就留空',
+        'retest',
+        draft?.check,
+        guided ? '例如，记 0.10 元和 0.20 元，合计应增加 0.30 元' : '操作和正确结果',
+        2,
+        800,
+      ) +
+      (guided
+        ? '<p>这里写操作和正确结果。下次改版再试这个例子，就能发现同样的错误。</p>'
+        : '<small>补充的检查会带到下次改版。</small>') +
+      actions(btn('fix', '整理修复指令', 'primary')),
+  );
+}
+function retestPanel(v) {
+  if (!v.repair) return '';
+  return `<blockquote id="previousIssue"><strong>上次遇到的问题</strong>\n${esc(v.repair.issue)}</blockquote>${
+    v.repair.check
+      ? '<small>先试第一项，看看上次的问题有没有解决。</small>'
+      : '<label class="confirm-fix"><input id="confirmedFix" type="checkbox"><span>我按上次的操作重试，确认问题已解决</span></label>'
+  }`;
 }
 function lesson() {
   const idx = { plan: 0, change: 1, prompt: 1, test: 2, done: 3 }[p.stage],
@@ -730,21 +771,27 @@ function lesson() {
       (replay
         ? `<div class="hint">免密钥练习 · 直接试用预先生成的记账本，学习怎样验收。${btn('replay', '载入记账本示范', 'light')}</div>`
         : '') +
-      actions(btn('back', '返回上一步', 'quiet'), btn('settings', '更换模型方式', 'quiet'));
+      actions(
+        btn('back', p.fix ? '返回修改问题和检查' : '返回上一步', 'quiet'),
+        btn('settings', '更换模型方式', 'quiet'),
+      );
   } else if (p.stage === 'test') {
     card =
       intro(
-        '先试一遍，再决定是否通过',
+        v.repair ? '上次出错的操作，这次对了吗？' : '先试一遍，再决定是否通过',
         '请操作作品预览，核对每项结果。有一项不符，就把问题交给 AI 修复。',
       ) +
+      retestPanel(v) +
       `${v.replay ? '<p class="hint">这是示范验收练习。修复示范也会保留在这里。想练习从头开发，可以回到「我的项目」选题跟练。</p>' : ''}${btn('jumpPreview', '去操作作品 ↓', 'light jump')}<div class="tests">${v.checks.map((item, i) => `<label><input type="checkbox" value="${i}"><span>${esc(item)}</span></label>`).join('')}</div>` +
       field(
-        '实际看到了什么',
+        v.repair ? '重新操作后，实际看到了什么？' : '实际看到了什么',
         'observed',
         v.observed,
-        p.idea === examples[0].idea
-          ? '写下原来的合计、加两笔后的合计，以及输错时的提示。'
-          : '写下你的操作、看到的结果和遇到的问题。',
+        v.repair
+          ? '写下这次的结果，对照上次出错的地方。'
+          : p.idea === examples[0].idea
+            ? '写下原来的合计、加两笔后的合计，以及输错时的提示。'
+            : '写下你的操作、看到的结果和遇到的问题。',
         2,
       ) +
       actions(btn('pass', '验收通过 →', 'primary'), btn('repair', '发现问题，去修复', 'light'));
@@ -922,6 +969,7 @@ function applyAnswer(type, text, source) {
     addVersion(p, sourceHtml, replay && !p.fix ? '记账本教学示范 · 预先生成' : source, replay);
   }
   render();
+  if (type === 'build' && active()?.repair) return;
   tell(type === 'ask' ? '已得到建议，请确认范围并回答追问。' : '已载入新版本，请亲自操作预览。');
 }
 function manual(type, showOnly = false) {
@@ -1239,7 +1287,14 @@ async function action(op, b) {
       restore(p, p.current);
       break;
     case 'back':
-      p.stage = p.fix ? 'test' : p.mode === 2 ? 'change' : 'plan';
+      if (p.fix) {
+        const draft = p.repairDraft;
+        if (draft?.error && !p.command.includes(draft.error)) draft.error = '';
+        restore(p, p.current);
+        render();
+        return repairPanel(v, draft);
+      }
+      p.stage = p.mode === 2 ? 'change' : 'plan';
       if (p.stage === 'change') p.checks = v.checks.join('\n');
       break;
     case 'context':
@@ -1283,30 +1338,14 @@ async function action(op, b) {
         document.querySelectorAll('.tests :checked').length,
         ready,
         runtimeError,
+        $('#confirmedFix')?.checked,
       );
       break;
     case 'repair':
-      return popup(
-        '告诉 AI 哪里需要修复',
-        field(
-          '做了什么，应该怎样，实际怎样',
-          'feedback',
-          v.issue || v.observed,
-          '写下能再次遇到同一问题的操作',
-          4,
-        ) +
-          field('运行提示 · 可删改', 'error', runtimeError, '没有则留空', 2) +
-          btn('fix', '整理修复指令', 'primary'),
-      );
-    case 'fix': {
-      const feedback = requireValue('feedback');
-      checkIssue(feedback);
-      p.fix = feedback;
-      v.issue = feedback;
-      p.command = `请复现并修复这个问题，保留其他行为。\n${p.fix}\n${$('#error').value.trim()}\n修复后请重新检查本次验收要求。`;
-      p.stage = 'prompt';
+      return repairPanel(v);
+    case 'fix':
+      repairNext(p, requireValue('feedback'), $('#retest').value, $('#error').value);
       break;
-    }
     case 'versions':
       return versions();
     case 'restore':
