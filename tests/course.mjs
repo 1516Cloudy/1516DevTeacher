@@ -10,10 +10,13 @@ const {
   buildPrompt,
   changeNext,
   checkCommand,
+  checkIssue,
+  checkGuideStep,
   checkPlan,
   coachPrompt,
   demonstration,
   examples,
+  guideFeedback,
   guidedPlan,
   independentProject,
   lessonName,
@@ -88,13 +91,16 @@ test('方案至少有两步和两项不同检查，空格与末尾标点不算�
 });
 
 test('发送前复查改版和独立开发指令，允许简短具体的要求与修复反馈', () => {
-  for (const command of ['请帮我做一个吧。', '写一下', '给我生成出来！'])
+  for (const command of ['请帮我做一个吧。', '写一下', '给我生成出来！', '照着做', '请按要求开发'])
     assert.throws(() => checkCommand({ mode: 3, command }), /操作/);
   for (const command of ['请改好一点', '优化一下。'])
     assert.throws(() => checkCommand({ mode: 2, command }), /改动|操作/);
   assert.doesNotThrow(() => checkCommand({ mode: 3, command: '做一个计数器，点一次加一' }));
   assert.doesNotThrow(() => checkCommand({ mode: 2, command: '加撤销' }));
   assert.doesNotThrow(() => checkCommand({ mode: 2, command: '改一下', fix: '负数仍能保存' }));
+  for (const text of ['有问题', '修一下！', '请帮我修复', '出错了'])
+    assert.throws(() => checkIssue(text), /复现步骤/);
+  assert.doesNotThrow(() => checkIssue('输入负数点击保存，应该提示有问题，实际记录成功。'));
 });
 
 test('分步引导只使用学员给出的界面、规则、保存和测试决定', () => {
@@ -118,6 +124,61 @@ test('分步引导只使用学员给出的界面、规则、保存和测试决�
   const command = demonstration(p);
   assert.ok(command.includes(draft.scope) && command.includes(draft.rule));
   assert.ok(command.includes(draft.edge) && !command.includes('商品'));
+  p.command = '上次返回前的过时指令';
+  const review = coachPrompt(p);
+  for (const key of ['scope', 'rule', 'normal', 'edge'])
+    assert.ok(review.prompt.includes(draft[key]));
+  assert.doesNotMatch(review.prompt, /过时指令/);
+  assert.match(review.system, /不代写/);
+});
+
+test('输入时只追问当前步骤的明确问题，点击下一步时才要求答全', () => {
+  for (const [index, { fields }] of walkthrough.entries()) {
+    assert.equal(guideFeedback(index, {}), '');
+    assert.throws(() => checkGuideStep(index, {}), { message: `请先回答「${fields[0][1]}」` });
+  }
+  const partial = { scope: '计数', action: '点加一', result: ' ', rule: '少了' };
+  assert.equal(guideFeedback(0, partial), '');
+  assert.throws(() => checkGuideStep(0, partial), /请先回答.*显示什么/);
+  assert.equal(guideFeedback(3, { normal: '点一下显示 1' }), '');
+  assert.equal(checkGuideStep(2, { storage: '不存', rule: '少了' }), undefined);
+});
+
+test('即时反馈、下一步和整理方案使用相同追问，改正后保留简短的决定', () => {
+  const draft = {
+    scope: '提醒补货',
+    action: '填件数',
+    result: '显示提醒',
+    rule: '少于5件提醒',
+    storage: '不存',
+    normal: '填4件提醒',
+    edge: '填5件不提醒',
+  };
+  for (const [index, change, message] of [
+    [0, { result: ' 填 件数。' }, /操作和结果/],
+    [0, { action: '操作一下' }, /哪个按钮/],
+    [0, { result: '有变化' }, /看到的具体结果/],
+    [1, { rule: '少了。' }, /界限/],
+    [1, { rule: '快卖完了' }, /界限/],
+    [1, { rule: '看情况' }, /触发条件/],
+    [2, { storage: '保存' }, /哪些内容/],
+    [3, { edge: '填 4 件提醒！' }, /第二种情况/],
+    [3, { normal: '试试' }, /正常使用/],
+    [3, { edge: '看是否正常' }, /输错/],
+  ]) {
+    const answer = { ...draft, ...change };
+    const feedback = guideFeedback(index, answer);
+    assert.match(feedback, message);
+    assert.throws(() => checkGuideStep(index, answer), { message: feedback });
+    assert.throws(() => guidedPlan(answer), { message: feedback });
+    assert.equal(guideFeedback(index, draft), '');
+    assert.equal(checkGuideStep(index, draft), undefined);
+  }
+  for (const rule of ['禁负数', '去重', '不为空', '少了5件就提示', '<5']) {
+    const answer = { ...draft, rule };
+    assert.equal(guideFeedback(1, answer), '');
+    assert.equal(guidedPlan(answer).answer, rule);
+  }
 });
 
 test('需求追问带上用户补充，开发指令包含步骤、验收和学员自己的要求', () => {
@@ -208,6 +269,22 @@ test('加载完成、无运行报错、逐项核对、记录实测结果后才�
   assert.equal(p.stage, 'done');
   assert.equal(progress([p]), 1);
   assert.throws(() => accept(p));
+});
+
+test('验收空话需要补充实测，明确失败引向修复，具体观察不按关键词误判', () => {
+  const p = guided();
+  const all = p.versions[0].checks.length;
+  const before = structuredClone(p);
+  for (const actual of ['没问题。', '都正常', '试试', '通过', 'OK', '测试通过'])
+    assert.throws(() => pass(p, actual, all, true, ''), /实际操作.*结果/);
+  for (const actual of ['失败了！', '有问题', '未通过', '报错了', '不符合预期'])
+    for (const checked of [0, all])
+      assert.throws(() => pass(p, actual, checked, true, ''), /发现问题，去修复/);
+  assert.deepEqual(p, before);
+  const observation = '输入负数时显示保存失败，合计仍是 10 元';
+  pass(p, observation, all, true, '');
+  assert.equal(p.versions[0].observed, observation);
+  assert.equal(p.stage, 'done');
 });
 
 test('改版保留旧验收要求和当前源码，新增检查项也要实际复测', () => {

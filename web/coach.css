@@ -308,6 +308,9 @@ nav button {
   padding-top: 14px;
   margin-top: 12px;
 }
+.composer .actions {
+  margin: 0;
+}
 .composer .primary {
   min-height: 47px;
   padding: 12px 23px;
@@ -325,6 +328,14 @@ nav button {
   font-weight: 600;
   border-left: 3px solid #e9ae42;
   background: #fff9ec;
+}
+.next > :first-child {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.pick .quiet {
+  margin-left: auto;
+  font-size: 14px;
 }
 .track,
 .steps {
@@ -722,6 +733,40 @@ dialog::backdrop {
 dialog p {
   margin: 14px 0;
 }
+.guideSteps {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  list-style: none;
+  gap: 6px;
+  padding: 0;
+  margin: 14px 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.guideSteps li {
+  padding-top: 6px;
+  border-top: 4px solid var(--line);
+}
+.guideSteps .filled {
+  border-color: #60a58e;
+}
+.guideSteps [aria-current] {
+  border-color: var(--green);
+  color: var(--green);
+  font-weight: 650;
+}
+.guideIdea {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  max-height: 16dvh;
+  overflow: auto;
+}
+#guideCue {
+  border-color: #e9ae42;
+  background: #fff9ec;
+  color: #624c27;
+}
 dialog article {
   padding: 16px 0;
   border-top: 1px solid var(--line);
@@ -863,11 +908,27 @@ pre {
   .composer .primary {
     width: 100%;
   }
+  .composer .actions {
+    width: 100%;
+    flex-direction: row-reverse;
+    justify-content: flex-end;
+  }
+  .composer .actions .primary {
+    flex: 1;
+  }
   .pick {
     gap: 7px;
   }
   .pick small {
     width: 100%;
+  }
+  .pick .quiet {
+    margin-left: 0;
+    padding-left: 0;
+  }
+  .guideSteps {
+    grid-template-columns: 1.25fr repeat(3, 1fr);
+    font-size: 12px;
   }
   .chip {
     font-size: 13px;

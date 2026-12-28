@@ -133,7 +133,12 @@ async function exercise(playback) {
     check(!$('#modal').open && button('pass'), '手动导入未转到验收');
   }
   await until(() => button('startLesson'), '工作台未能加载');
+  check(
+    button('ledger')?.textContent.includes('跟着做') && button('startLesson').textContent.includes('示范'),
+    '记账本的跟练和示范应有独立入口',
+  );
   await click('startLesson');
+  check(!$('#modal').open && $('#answer').value && $('#checks').value, '示范应直接提供可回放的方案');
   await click('planNext');
   await click('replay');
   await accept(3, '记账本示范已载入，核对三项要求');
@@ -182,6 +187,21 @@ async function exercise(playback) {
       !$('#newCheck').value &&
       previous.every((item) => $('.revisions').textContent.includes(item)),
     '复练应保留原检查，清空改动和新增检查，收起提示并移除上次追问',
+  );
+  fill('command', '在合计旁显示总笔数');
+  fill('newCheck', '再记一笔，总笔数增加一');
+  await home(1);
+  check(
+    $('.next [data-do="resume"]') && $('.next').textContent.includes('收起提示'),
+    '第二课复练草稿应能从首页直接继续',
+  );
+  await click('resume');
+  check(
+    $('#command')?.value === '在合计旁显示总笔数' &&
+      $('#newCheck')?.value === '再记一笔，总笔数增加一' &&
+      $('#tips')?.checkVisibility() === false &&
+      !$('.lesson').textContent.includes(question),
+    '恢复复练应保留改动和检查，继续收起提示',
   );
   await click('cancelChange');
   check(
@@ -271,8 +291,25 @@ async function exercise(playback) {
   fill('steps', '显示零次\n按一次加一');
   fill('checks', '打开时是零\n点两下显示二');
   await click('planNext');
+  check($('#command').value === '', '第三课首次开发应让学员自己写指令');
+  for (const command of ['', '照着做']) {
+    fill('command', command);
+    for (const op of ['context', 'build']) {
+      await click(op);
+      check(
+        !$('#modal').open && !$('#outgoing') && !$('#toast').hidden && $('#command').value === command,
+        `${op} 不应放行独立开发的${command ? '空泛' : '空白'}指令`,
+      );
+    }
+  }
   fill('command', '加一个计数按钮，初始显示零，点击数字增加一');
   check(!$('#promptReview'), '独立练习不应套用第一课的指令讲解');
+  await click('context');
+  check(
+    $('#outgoing')?.value.includes($('#command').value) && !$('#incoming'),
+    '写明具体操作后应能核对完整指令',
+  );
+  await click('close');
   await click('build');
   check(!$('#outgoing').value.includes(playback), '独立项目误带上一个项目的源码');
   check(
@@ -288,6 +325,9 @@ async function exercise(playback) {
     '<!doctype html><html><body><button onclick="this.textContent=Number(this.textContent)+1">0</button></body></html>';
   await answer(counter.replace('>0<', '>1<'));
   await click('repair');
+  fill('feedback', '有问题');
+  await click('fix');
+  check($('#modal').open && $('#issue').textContent.includes('复现'), '修复前应追问具体操作和结果');
   const feedback = '打开后显示一，应该从零开始。';
   fill('feedback', feedback);
   await click('fix');
@@ -427,15 +467,48 @@ async function exercise(playback) {
     check(!summary.includes(privateText), '练习摘要泄露自由填写的内容或源码');
   await checkExport(summary);
   await click('close');
+  for (const [op, index, title] of [
+    ['ledger', undefined, '随手记账本'],
+    ['example', 1, '阅读计时器'],
+    ['example', 2, '备货清单'],
+  ]) {
+    await click('guided');
+    await click(op, index);
+    check(
+      $('#modal').open &&
+        $('#title').value === title &&
+        ['guide-scope', 'guide-action', 'guide-result', 'first', 'answer', 'steps', 'checks'].every(
+          (id) => $('#' + id)?.value === '',
+        ),
+      `${title} 跟练应直接提问，不能预填示范答案`,
+    );
+    await click('pauseGuide');
+  }
+  async function guideCorrection(id, value, message) {
+    fill('guide-' + id, value);
+    const cue = $('#guideCue');
+    check(!cue.hidden && cue.textContent.includes(message), `${id} 应在输入时给出具体追问`);
+    await click('walkNext');
+    check($('#modal').open && $('#guide-' + id)?.value === value, `${id} 应停在本题并保留原话`);
+  }
   await click('guided');
   fill('idea', '想在面试时控制每道题的时间');
-  await click('create');
-  await click('walk');
+  await click('startGuided');
   fill('guide-scope', '帮助练习面试');
   fill('guide-action', '按下开始按钮');
+  await guideCorrection('result', '按下开始按钮。', '操作和结果');
   fill('guide-result', '显示经过的秒数');
   await click('walkNext');
+  await guideCorrection('rule', '少了', '界限');
   fill('guide-rule', '超过一分钟提醒');
+  check($('#guideCue').hidden, '补充明确规则后应收起追问');
+  await click('pauseGuide');
+  check(
+    $('.next').textContent.includes('面试') && $('.next').textContent.includes('2/4'),
+    '暂停跟练后首页应标出刚才的项目和问题进度',
+  );
+  await click('resume');
+  check($('#modal').open && $('#guide-rule')?.value === '超过一分钟提醒', '应直接回到暂停的问题');
   await click('close');
   await home(2);
   await click('open');
@@ -444,15 +517,44 @@ async function exercise(playback) {
   await click('walkNext');
   fill('guide-storage', '关闭后不保留');
   await click('walkNext');
+  await guideCorrection('normal', '试试', '结果');
   fill('guide-normal', '开始后两秒显示 2');
+  await guideCorrection('edge', '开始后两秒显示 2！', '第二种');
   fill('guide-edge', '经过 61 秒时出现提醒');
   await click('walkNext');
   check(!$('#modal').open && $('#steps').value.includes('关闭后不保留'), '需求方案缺少数据决定');
+  const guidedAnswers = ['title', 'first', 'answer', 'steps', 'checks'].map((id) => [
+    id,
+    $('#' + id).value,
+  ]);
+  const decisions = ['超过一分钟提醒', '开始后两秒显示 2', '经过 61 秒时出现提醒'];
+  await click('hint');
+  check(
+    decisions.every((text) => $('#outgoing')?.value.includes(text)),
+    '跟练追问应带上学员的规则和两项验收办法',
+  );
+  const guideQuestion = '计时刚好到第 60 秒时，应该出现提醒吗？';
+  fill('incoming', guideQuestion);
+  await click('import');
+  check(
+    !$('#modal').open &&
+      $('.advice blockquote')?.textContent === guideQuestion &&
+      guidedAnswers.every(([id, value]) => $('#' + id).value === value),
+    '教练追问应单独展示并保留学员的原话',
+  );
   await click('planNext');
   check(
-    $('#command').value.includes('超过一分钟提醒') && $('#command').value.includes('61 秒'),
-    '开发指令缺少学员的规则或测试',
+    decisions.every((text) => $('#command').value.includes(text)) &&
+      !$('#command').value.includes(guideQuestion),
+    '开发指令应包含学员的规则和测试，并排除教练的追问',
   );
+  await click('context');
+  check(
+    decisions.every((text) => $('#outgoing')?.value.includes(text)) &&
+      !$('#outgoing').value.includes(guideQuestion),
+    '发送给开发模型的完整内容应保留学员的规则和测试，并排除教练的追问',
+  );
+  await click('close');
   $('#promptReview summary').click();
   const review = $('#promptReview').innerText;
   check(
