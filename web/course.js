@@ -32,12 +32,14 @@ export function practiceLine({ practice }) {
   if (!validPractice(practice)) return '本次练习 · 起步方式和提示未记录';
   return `本次练习 · ${starts.get(practice.start)} · 教练追问 ${practice.questions} 次${practice.example === true ? ' · 看过示例提示' : ''}`;
 }
-export function suggestRetry({ replay, reflection, practice }) {
+export function suggestRetry({ mode, replay, reflection, practice }) {
+  if (replay) return false;
+  if (reflection?.support === supportLevels[2]) return true;
+  // Asking questions is part of the guided lesson.
+  if (mode === 1) return false;
   return (
-    !replay &&
-    (reflection?.support === supportLevels[2] ||
-      reflection?.support === supportLevels[1] ||
-      (validPractice(practice) && (practice.questions > 0 || practice.example === true)))
+    reflection?.support === supportLevels[1] ||
+    (validPractice(practice) && (practice.questions > 0 || practice.example === true))
   );
 }
 export function retryProject(p) {
@@ -66,7 +68,7 @@ export function practiceQuestion(v) {
   ][v.mode - 1];
 }
 export function practiceNext(p, v) {
-  if (v.replay) return '这次练的是验收。接下来自己写一项改动，让 AI 生成新版本。';
+  if (v.replay) return '这次练的是验收。接下来跟着教练定规则、写测试，让 AI 做出你的第一版。';
   if (v.reflection?.support === supportLevels[2])
     return '挑出别人替你做的那一步，先合上笔记自己重做，再对照两次结果。';
   if (v.reflection?.support === supportLevels[1])
@@ -87,9 +89,10 @@ export function practiceNext(p, v) {
 }
 
 function versionSource(v) {
-  if (v.replay) return '预制示范';
-  if (v.source === '外部 AI · 手动导入' || v.source === '手动导入') return '手动导入';
-  return typeof v.source === 'string' && v.source.trim() ? '模型返回' : '来源未记录';
+  if (v.replay && (v.parent ?? -1) < 0) return '预制示范';
+  const prefix = v.replay ? '示范修复 · ' : '';
+  if (v.source === '外部 AI · 手动导入' || v.source === '手动导入') return prefix + '手动导入';
+  return prefix + (typeof v.source === 'string' && v.source.trim() ? '模型返回' : '来源未记录');
 }
 
 // This report may be handed to an observer. Only emit fixed labels and counts.
@@ -279,6 +282,20 @@ export function project(idea, independent = false, { blank = false } = {}) {
     ...preset,
   };
 }
+// Compare copies conservatively. Keep the original text, markup and scripts intact.
+export const ideaKey = (idea) =>
+  idea
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s/g, '')
+    .replace(/[。.!?]+$/, '');
+export const sourceKey = (html) =>
+  html
+    .trim()
+    .replace(/<(script|style)(?=[\s>])[^>]*>[\s\S]*?<\/\1\s*>/gi, (block, tag) =>
+      tag.toLowerCase() === 'style' ? '' : block,
+    );
+
 // These are the latest self-tested artifacts in each lesson, not a skill score.
 export function practiceResults(projects) {
   const complete = (v, mode) => v.passed && v.mode === mode && !v.replay;
@@ -294,10 +311,23 @@ export function practiceResults(projects) {
     2,
   );
   if (!changed) return [first];
-  const ideas = new Set(earlier.map((a) => a.idea.trim()));
-  const code = new Set(earlier.flatMap((a) => a.versions.map((v) => v.html.trim())));
-  const fresh = projects.filter((p) => !p.repeat && !ideas.has(p.idea.trim()));
-  return [first, changed, latest(fresh, 3, (v) => !code.has(v.html.trim()))];
+  // A later guided exercise must not invalidate an existing independent project.
+  const ideas = new Map();
+  const code = new Map();
+  function remember(map, key, at) {
+    map.set(key, Math.min(map.get(key) ?? Infinity, at ?? 0));
+  }
+  function seen(map, key, at) {
+    return map.has(key) && map.get(key) <= (at ?? Infinity);
+  }
+  for (const p of earlier) {
+    remember(ideas, ideaKey(p.idea), p.versions[0].at);
+    for (const v of p.versions) remember(code, sourceKey(v.html), v.at);
+  }
+  const fresh = projects.filter(
+    (p) => independentProject(p) && !p.repeat && !seen(ideas, ideaKey(p.idea), p.versions[0]?.at),
+  );
+  return [first, changed, latest(fresh, 3, (v) => !seen(code, sourceKey(v.html), v.at))];
 }
 export function progress(projects, [first, changed, fresh] = practiceResults(projects)) {
   return fresh ? 3 : changed ? 2 : first ? 1 : 0;
@@ -515,7 +545,7 @@ export function addVersion(p, text, source, replay = false) {
   p.versions.push({
     html,
     source,
-    replay,
+    replay: replay || !!(p.fix && p.mode === 1 && p.versions[p.current]?.replay),
     mode: p.mode,
     command: p.command,
     checks,

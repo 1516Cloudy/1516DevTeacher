@@ -68,7 +68,7 @@ async function exercise(playback) {
       return false;
     }, '未能通过验收');
   }
-  async function home(completed) {
+  async function home(completed, next = -1) {
     await click('home');
     const track = [...document.querySelectorAll('.track li')];
     check(
@@ -82,9 +82,9 @@ async function exercise(playback) {
         (el, i) =>
           el.classList.contains('passed') === (i > 0 && i <= completed) &&
           el.textContent.includes('自测通过') === el.classList.contains('passed') &&
-          el.classList.contains('now') === (i === completed + 1),
+          el.classList.contains('now') === (i === next),
       ),
-      `示范不计通过，应另有 ${completed} 课通过并提示下一课`,
+      `示范不计通过，应另有 ${completed} 课通过，并按练习情况推荐下一步`,
     );
   }
   async function record({ outcome, observation, support, takeaway }) {
@@ -139,10 +139,15 @@ async function exercise(playback) {
   );
   await click('startLesson');
   check(!$('#modal').open && $('#answer').value && $('#checks').value, '示范应直接提供可回放的方案');
+  const demoPlan = { first: $('#first').value, steps: $('#steps').value };
   await click('planNext');
   await click('replay');
   await accept(3, '记账本示范已载入，核对三项要求');
-  await home(0);
+  await home(0, 0);
+  check(
+    $('.next [data-do=ledger].primary') && $('.next [data-do=continue]'),
+    '只验收示范应先推荐跟练，保留直接改版入口',
+  );
   await click('open');
   await click('change');
   check($('.lesson').textContent.includes('记账本示范已载入，核对三项要求'), '改版时缺少上次实测');
@@ -179,6 +184,26 @@ async function exercise(playback) {
   await accept(4, '检查原来的三项功能和新增清空操作');
   const assisted = '本次练习 · 空白改版 · 教练追问 1 次 · 看过示例提示';
   check($('.practice').textContent.includes(assisted), '改版没有区分示例提示和教练追问');
+  await click('reflect');
+  fill('support', '有人替我完成了部分步骤');
+  fill('takeaway', '同伴帮我写了保留哪些功能。');
+  await click('saveReflection');
+  await home(1);
+  check(
+    $('.home button.primary').textContent.includes('收起提示，再改一版') &&
+      $('.next').textContent.includes('有人替我') &&
+      button('independent'),
+    '改版有帮助时，应保留自测结果并优先复练，仍可主动进入第三课',
+  );
+  await click('retryCurrent');
+  check(
+    !$('#command').value &&
+      !$('#newCheck').value &&
+      !$('#tips').checkVisibility() &&
+      previous.every((item) => $('.revisions').textContent.includes(item)),
+    '从首页重练时应收起提示，保留检查并清空新指令',
+  );
+  await click('cancelChange');
   await click('retryChange');
   check(
     $('#tips')?.checkVisibility() === false &&
@@ -279,18 +304,45 @@ async function exercise(playback) {
     '恢复旧版后重新改版应从旧检查开始，不应沿用改写草稿',
   );
   await click('cancelChange');
-  await home(1);
-
-  check(button('create').textContent.includes('独立做新项目'), '改版后应默认进入独立开发');
+  await home(1, 0);
+  check(
+    $('.next [data-do=ledger].primary') && !button('retryCurrent') && button('independent'),
+    '只改过示范时应提醒跟练，回退到曾受助的版本不应覆盖新一次改版的历史',
+  );
+  await click('independent');
+  check(button('create').textContent.includes('独立做新项目'), '改版后应允许主动进入独立开发');
+  const oldTopic = '我想给自己做一个随手记账本，看看一共花了多少钱';
+  for (const text of [oldTopic, oldTopic + '。', oldTopic + ' ！']) {
+    fill('idea', text);
+    await click('create');
+    check(
+      $('#idea')?.value === text &&
+        !$('#toast').hidden &&
+        $('#toast').textContent.includes('新用途'),
+      '原题只改标点不应成为独立项目，仍应保留输入',
+    );
+  }
   const idea = '做一个随手计数器，给运动次数计数';
   fill('idea', idea);
   await click('create');
-  check(!$('#steps').value && !$('#checks').value && !button('walk'), '独立练习不应预填步骤或验收项');
+  check(
+    !$('#steps').value && !$('#checks').value && !button('walk'),
+    '独立练习不应预填步骤或验收项',
+  );
   fill('title', '运动计数');
-  fill('first', '显示次数，按按钮累加');
-  fill('steps', '显示零次\n按一次加一');
+  fill('first', demoPlan.first);
+  fill('steps', demoPlan.steps);
   fill('checks', '打开时是零\n点两下显示二');
   await click('planNext');
+  check(
+    $('.lesson').textContent.includes('哪项测试能看出区别') && !$('#command').value,
+    '换题后照搬旧方案应得到追问，仍由学员决定如何改',
+  );
+  await click('back');
+  fill('first', '显示次数，按按钮累加');
+  fill('steps', '显示零次\n按一次加一');
+  await click('planNext');
+  check(!$('.lesson').textContent.includes('哪项测试能看出区别'), '修改方案后应收起提醒');
   check($('#command').value === '', '第三课首次开发应让学员自己写指令');
   for (const command of ['', '照着做']) {
     fill('command', command);
@@ -318,9 +370,18 @@ async function exercise(playback) {
     ),
     '独立项目的首次指令不应带有其他项目的改版内容',
   );
-  fill('incoming', changed);
-  await click('import');
-  check($('#modal').open && $('#issue').textContent, '独立开发不应允许复用旧作品');
+  for (const html of [
+    changed,
+    changed.replaceAll('#147761', '#114d89'),
+    playback.replaceAll('#147761', '#114d89'),
+  ]) {
+    fill('incoming', html);
+    await click('import');
+    check(
+      $('#modal').open && $('#issue').textContent && $('#incoming').value === html,
+      '独立开发不应允许复用旧作品或仅改样式，仍应保留回答',
+    );
+  }
   const counter =
     '<!doctype html><html><body><button onclick="this.textContent=Number(this.textContent)+1">0</button></body></html>';
   await answer(counter.replace('>0<', '>1<'));

@@ -252,6 +252,9 @@ nav button {
 .intro {
   position: relative;
 }
+.intro h1 {
+  text-wrap: balance;
+}
 .overline {
   display: flex;
   align-items: center;

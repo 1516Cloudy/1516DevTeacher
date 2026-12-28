@@ -18,6 +18,7 @@ const {
   examples,
   guideFeedback,
   guidedPlan,
+  ideaKey,
   independentProject,
   lessonName,
   lines,
@@ -37,6 +38,7 @@ const {
   restore,
   retryProject,
   revision,
+  sourceKey,
   suggestRetry,
   supportLevels,
   trialOutcomes,
@@ -534,6 +536,20 @@ test('旧项目与异常记录保持未知，摘要和模型输入不泄露提�
     assert.doesNotMatch(compose(p).prompt, /private-/);
 });
 
+test('第一课允许跟着提示做完，只有明确代做才建议再拆一次需求', () => {
+  const p = guided();
+  accept(p);
+  const v = p.versions[0];
+  v.practice.questions = 1;
+  assert.equal(suggestRetry(v), false);
+  assert.match(practiceNext(p, v), /加一项小功能/);
+  reflect(p, supportLevels[1], '试了边界值');
+  assert.equal(suggestRetry(v), false);
+  reflect(p, supportLevels[2], '需要自己定规则');
+  assert.equal(suggestRetry(v), true);
+  assert.equal(suggestRetry({ ...v, replay: true }), false);
+});
+
 test('第一课重做只保留题目，预制示范和改版不能这样重做', () => {
   const p = guided();
   assert.throws(() => retryProject(p), /验收/);
@@ -634,6 +650,58 @@ test('第三课要求另一个项目、不同需求、新源码和已完成的�
   assert.equal(progress([fresh]), 0);
   assert.equal(progress([p, fresh]), 3);
   assert.equal(progress([fresh, p]), 3);
+});
+
+test('新题忽略全角、空白、大小写与句末标点，保留数字和运算符的差别', () => {
+  assert.equal(ideaKey('算 ＢＭＩ ！。\n'), ideaKey('算bmi?'));
+  assert.notEqual(ideaKey('按 1.5 倍计费'), ideaKey('按 15 倍计费'));
+  assert.notEqual(ideaKey('练习 1+2'), ideaKey('练习 1-2'));
+  assert.notEqual(ideaKey('x<5'), ideaKey('x>5'));
+});
+
+test('仅改样式仍是原作品，脚本、正文和历史版本保持原样', () => {
+  const script = '<script>const label = "a b";</script>';
+  const red = page(
+    '<style media="all">button {color: red}</style><button>记一笔</button>' + script,
+  );
+  const blue = red.replace('red', 'blue');
+  assert.equal(sourceKey(red), sourceKey(blue));
+  assert.notEqual(sourceKey(red), sourceKey(blue.replace('a b', 'ab')));
+  assert.notEqual(sourceKey(red), sourceKey(blue.replace('记一笔', '退一笔')));
+  const p = guided();
+  p.versions[0].html = red;
+  accept(p);
+  revision(p);
+  changeNext(p, '把按钮改成蓝色', '打开后看到蓝色按钮');
+  addVersion(p, blue, '模型');
+  accept(p);
+  const copy = independent(red.replace('red', 'green'));
+  const same = independent(other, p.idea.slice(0, -1) + ' ！');
+  for (const item of [copy, same]) accept(item);
+  const saved = structuredClone([p, copy, same]);
+  assert.equal(progress([p, copy, same]), 2);
+  assert.deepEqual([p, copy, same], saved);
+  const fresh = independent(other);
+  accept(fresh);
+  const later = guided();
+  later.idea = fresh.idea;
+  later.versions[0].html = other;
+  later.versions[0].at = fresh.versions[0].at + 10;
+  assert.equal(progress([later, fresh, p]), 3);
+});
+
+test('修复示范仍属于示范练习，自己写改动后单独记为改版', () => {
+  const p = guided(true);
+  p.fix = '按钮文字看不清，应该加深。';
+  addVersion(p, first.replace('<button>', '<button style="color:black">'), '模型');
+  accept(p);
+  assert.deepEqual(practiceResults([p]), [undefined]);
+  assert.match(practiceReport([p]), /示范修复 · 模型返回 · 自测通过/);
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '模型');
+  accept(p);
+  assert.deepEqual(practiceResults([p]), [undefined, p.versions[2], undefined]);
 });
 
 test('多个项目完成改版时，复制其中任意项目的旧版或新版都不计入第三课', () => {
