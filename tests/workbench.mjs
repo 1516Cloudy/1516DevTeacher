@@ -166,6 +166,12 @@ async function exercise(playback) {
   await click('import');
   check($('.advice').textContent.includes(question), '当前改版没有显示导入的教练追问');
   await click('changeNext');
+  fill('command', '帮我改一下');
+  for (const op of ['context', 'build']) {
+    await click(op);
+    check(!$('#modal').open && !$('#toast').hidden, '核对时改回空泛指令也应先追问');
+  }
+  fill('command', modify);
   await click('build');
   const outgoing = $('#outgoing')?.value;
   check(
@@ -195,6 +201,16 @@ async function exercise(playback) {
       button('independent'),
     '改版有帮助时，应保留自测结果并优先复练，仍可主动进入第三课',
   );
+  const assistedId = button('retryCurrent').dataset.id;
+  await click('startLesson');
+  await click('planNext');
+  await click('replay');
+  await accept(3, '另一份示范，检查记账和合计');
+  await home(1);
+  check(
+    $('.home .primary')?.dataset.id === assistedId && button('retryCurrent') && button('independent'),
+    '验收另一份示范不能跳过上次改版的重练建议',
+  );
   await click('retryCurrent');
   check(
     !$('#command').value &&
@@ -217,8 +233,21 @@ async function exercise(playback) {
   fill('newCheck', '再记一笔，总笔数增加一');
   await home(1);
   check(
-    $('.next [data-do="resume"]') && $('.next').textContent.includes('收起提示'),
+    $('.next [data-do="resume"].primary') &&
+      $('.next').textContent.includes('收起提示') &&
+      document.querySelectorAll('.home .primary').length === 1,
     '第二课复练草稿应能从首页直接继续',
+  );
+  const storageKey = '1516:teacher:projects:v2';
+  const draftSnapshot = localStorage.getItem(storageKey);
+  $(`.project:not([data-id="${assistedId}"])`).click();
+  await tick();
+  check(button('download'), '没有打开另一份示范');
+  await home(1);
+  check(
+    localStorage.getItem(storageKey) === draftSnapshot &&
+      $('.next [data-do="resume"]')?.dataset.id === assistedId,
+    '只读查看其他作品不应改动项目记录或挤掉重练草稿',
   );
   await click('resume');
   check(
@@ -236,6 +265,30 @@ async function exercise(playback) {
       $('.practice').textContent.includes(assisted),
     '取消复练后应恢复原版和获得帮助的记录',
   );
+  await home(1);
+  await click('open');
+  await click('versions');
+  await click('restore', 0);
+  await home(1);
+  check(
+    $('.next').textContent.includes('第 2 版') &&
+      $('.next').textContent.includes('有人替我') &&
+      $('.next .primary')?.textContent.includes('第 1 版') &&
+      button('independent'),
+    '恢复旧版后应明确哪次改版需要重练，以及从哪一版开始',
+  );
+  await click('retryCurrent');
+  check(
+    $('#command')?.value === '' &&
+      $('#tips')?.checkVisibility() === false &&
+      $('.viewer .tools').textContent.includes('第 1 版') &&
+      document.querySelectorAll('.revisions>li').length === 3 &&
+      !$('.revisions').textContent.includes(test),
+    '恢复旧版后重练应沿用所选版本和检查，不能切换版本或新建项目',
+  );
+  await click('cancelChange');
+  await click('versions');
+  await click('restore', 1);
   await home(1);
 
   await click('open');
@@ -418,7 +471,7 @@ async function exercise(playback) {
   await record(repaired);
   await home(2);
   check($('.next').textContent.includes(repaired.outcome), '自测和他人试用结果应分开');
-  check(document.querySelectorAll('.shelf .project').length === 2, '未保留两个项目');
+  check(document.querySelectorAll('.shelf .project').length === 3, '未保留三个项目');
   await click('openCurrent');
   await click('change');
   check($('.lesson').textContent.includes(repaired.observation), '改版时应在本机提示上次试用观察');
@@ -700,13 +753,12 @@ async function exercise(playback) {
     '应分别记录原项目与重练结果，摘要不应泄露题目',
   );
   await click('close');
-  const key = '1516:teacher:projects:v2';
-  const projects = JSON.parse(localStorage.getItem(key));
+  const projects = JSON.parse(localStorage.getItem(storageKey));
   projects[0].title = '另一个标签页保存的标题';
   const newer = JSON.stringify(projects);
-  localStorage.setItem(key, newer);
+  localStorage.setItem(storageKey, newer);
   await click('open');
-  check(!$('#conflict').hidden && localStorage.getItem(key) === newer, '旧标签页覆盖了新内容');
+  check(!$('#conflict').hidden && localStorage.getItem(storageKey) === newer, '旧标签页覆盖了新内容');
 }
 
 test(

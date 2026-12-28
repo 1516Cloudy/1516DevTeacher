@@ -113,8 +113,8 @@ function problem(e) {
   if (modal.open && $('#issue')) $('#issue').textContent = msg;
   else tell(msg);
 }
-function save() {
-  if (p) p.edited = Date.now();
+function save({ viewing = false } = {}) {
+  if (p && !viewing) p.edited = Date.now();
   try {
     if (localStorage.getItem(key) !== savedSnapshot) {
       memoryOnly = true;
@@ -122,6 +122,8 @@ function save() {
       $('#conflict').textContent = conflictMessage;
       return;
     }
+    // Opening a project still checks for conflicts, but is not a new edit.
+    if (viewing) return;
     const updated = JSON.stringify(projects);
     localStorage.setItem(key, updated);
     savedSnapshot = updated;
@@ -215,7 +217,7 @@ function independentStatus(current) {
         'retryCurrent',
         v.mode === 2 ? '收起提示，再改一版 →' : '只看题目，自己重做 →',
         'primary',
-        `data-id="${esc(current.id)}"`,
+        `data-id="${esc(current.id)}" data-mode="${esc(v.mode)}"`,
       )
     : '';
   return `<div class="next"><p>${esc(current.title)} · 第 ${current.current + 1} 版${current.repeat ? ' · 原题重练' : ''}<br>${esc(text)}<br><small>${esc(selfReview(v))}</small></p>${retry}${resume}</div>`;
@@ -229,17 +231,18 @@ function home(independent) {
   const n = progress(projects, results);
   const ordered = [...projects].sort((a, b) => b.edited - a.edited);
   const recent = ordered[0];
-  const resume = independent === undefined && recent && recent.stage !== 'done';
-  const current = recent?.versions[recent.current];
-  const demoOnly =
-    !results[0] && projects.some((x) => x.versions.some((v) => v.passed && v.replay));
-  // A completed version stays in the record even when another attempt is recommended.
-  const retry =
-    independent === undefined &&
-    !resume &&
-    current &&
-    (current === results[1] || (n === 1 && current === results[0])) &&
-    suggestRetry(current);
+  // Recommend from the latest accepted attempt, even after browsing a
+  // different project or choosing an older version as the new starting point.
+  const [first, changed, fresh] = results;
+  const attempt = changed ?? first;
+  const movedOn = fresh && (fresh.accepted ?? fresh.at) >= (changed.accepted ?? changed.at);
+  const owner =
+    independent === undefined && attempt && !movedOn && suggestRetry(attempt)
+      ? projects.find((x) => x.versions.includes(attempt))
+      : undefined;
+  const resume = independent === undefined && [recent, owner].find((x) => x && x.stage !== 'done');
+  const retry = !resume && owner;
+  const demoOnly = !first && projects.some((x) => x.versions.some((v) => v.passed && v.replay));
   const follow = !independent && !resume && !retry && demoOnly && n < 3;
   independent ??= n >= 2 && !retry && !follow;
   $('#toast').hidden = true;
@@ -247,7 +250,7 @@ function home(independent) {
   mode = independent ? 3 : 1;
   stop?.();
   header();
-  const nextLesson = resume || retry ? recent.mode - 1 : follow ? 0 : n;
+  const nextLesson = resume ? resume.mode - 1 : retry ? attempt.mode - 1 : follow ? 0 : n;
   const summary = [
     demoOnly ? '示范已验收 · 练过如何测试' : '学会说明白想法和验收办法',
     '写出改动要求，试一次新旧功能',
@@ -274,23 +277,30 @@ function home(independent) {
   if (resume) {
     heading = '接着上次的进度做。';
     description = '草稿已经保留。可以继续当前项目，也可以在下方另开一个。';
-    panel = resumePanel(recent);
+    panel = resumePanel(resume);
   } else if (retry) {
-    const change = current.mode === 2;
+    const change = attempt.mode === 2;
+    const tested = retry.versions.indexOf(attempt);
+    const restored = change && tested !== retry.current;
     heading = change ? '再试一次，自己指挥 AI 改版。' : '这次，自己拆一遍需求。';
     description = change
       ? '上次的作品和检查都在。这次先自己写清改哪里、保留什么、怎样验证。'
       : '原来的作品会保留。上次别人帮忙做的那一步，这次试着自己决定。';
     const again = btn(
       'retryCurrent',
-      change ? '收起提示，再改一版 →' : '保留题目，自己拆一遍 →',
+      restored
+        ? `收起提示，从第 ${retry.current + 1} 版再改 →`
+        : change
+          ? '收起提示，再改一版 →'
+          : '保留题目，自己拆一遍 →',
       'primary',
-      `data-id="${esc(recent.id)}"`,
+      `data-id="${esc(retry.id)}" data-mode="${esc(attempt.mode)}"`,
     );
     const skip = change
       ? switchTopic
-      : btn('continue', '直接改版', 'light', `data-id="${esc(recent.id)}"`);
-    panel = `<div class="next"><p>${esc(recent.title)} · 第 ${recent.current + 1} 版已通过自测<br><small>${esc(selfReview(current))}</small></p>${again}${skip}</div>`;
+      : btn('continue', '直接改版', 'light', `data-id="${esc(retry.id)}"`);
+    const help = change ? `<br>${esc(practiceLine(attempt))}` : '';
+    panel = `<div class="next"><p>${esc(retry.title)} · 第 ${tested + 1} 版已通过自测<br><small>${esc(selfReview(attempt))}${help}</small></p>${again}${skip}</div>`;
   } else if (follow) {
     heading = '跟着教练做出自己的第一版。';
     description = '你已经用示范练过验收了。现在自己定规则、写测试，再让 AI 生成软件。';
@@ -304,7 +314,7 @@ function home(independent) {
   ${panel}
   <section class="composer"><textarea aria-label="你的软件想法" placeholder="${independent ? '说说这个新项目想解决什么问题…' : '比如，我想给自己做一个随手记账本，看看一共花了多少钱。'}" id="idea" maxlength="800" rows="3"></textarea><div class="row"><small>先做一个人用的小工具，记录保存在本机</small>${
     independent
-      ? btn('create', '独立做新项目 →', 'primary')
+      ? btn('create', '独立做新项目 →', resume ? 'light' : 'primary')
       : actions(
           btn('create', '自己写方案', 'quiet'),
           btn('startGuided', '教练带我做 →', panel ? 'light' : 'primary'),
@@ -825,11 +835,11 @@ function run(html, id) {
     },
   });
 }
-function render() {
+function render({ viewing = false } = {}) {
   $('#toast').hidden = true;
   close();
   stop?.();
-  save();
+  save({ viewing });
   header();
   const v = active();
   main.innerHTML = `<div class="workspace"><div class="project-head"><div><small>${esc(lessonName(p))} · ${memoryOnly ? '未保存' : '保存在本机'}</small><h1>${esc(p.title)}</h1></div>${actions(p.share ? btn('manage', '链接管理', 'light') : '', btn('notes', '开发笔记', 'quiet'))}</div><div class="desk">${lesson()}${previewPanel()}</div></div>`;
@@ -1109,7 +1119,7 @@ async function action(op, b) {
     provider = choice;
     apiKey = secret;
     close();
-    if (p) render();
+    if (p) render({ viewing: true });
     else header();
     tell('已选择' + providerName());
     return;
@@ -1158,13 +1168,13 @@ async function action(op, b) {
     p = projects.find((x) => x.id === b.dataset.id);
     if (op === 'continue' && p.stage === 'done') revision(p);
     if (op === 'retryCurrent') {
-      if (active().mode === 2) revision(p, true);
+      if (b.dataset.mode === '2') revision(p, true);
       else {
         p = retryProject(p);
         projects.push(p);
       }
     }
-    render();
+    render({ viewing: op !== 'continue' && op !== 'retryCurrent' });
     if (op === 'resume' && inGuide(p)) walk(p.guideDraft.index);
     return;
   }
