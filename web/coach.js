@@ -533,6 +533,11 @@ function checkEditor(item, i) {
   }`;
 }
 const steps = ['需求和步骤', '指挥 AI', '试用验收', '交付'];
+function reviewCue(rule) {
+  return /超过|低于|高于|大于|小于|多于|少于|至少|至多|不满|[<>≤≥]/.test(rule)
+    ? '试试刚好等于这个数，再试一个略小、一个略大的数。哪几次应该触发这条规则？'
+    : '';
+}
 function advice() {
   const entry = p.hints?.at(-1);
   const relevant =
@@ -540,11 +545,17 @@ function advice() {
     entry?.stage === p.stage &&
     entry.mode === p.mode &&
     (p.stage !== 'change' || entry.version === p.current);
-  const message =
-    p.mode === 1
-      ? '请模型对照你定的规则和测试例子，找出一个可能遗漏的地方。想好后在上方修改方案。'
-      : '把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。';
-  return `<div class="advice">${btn('hint', '请 AI 教练提一个问题', 'light')}<small>${message}</small>${relevant ? `<blockquote>${esc(entry.text)}</blockquote>` : ''}</div>`;
+  const ask = btn('hint', '请 AI 教练提一个问题', 'light');
+  const question = relevant ? `<blockquote>${esc(entry.text)}</blockquote>` : '';
+  if (p.mode === 1 && p.stage === 'plan') {
+    return `<div class="advice"><strong>按这条规则做，能得到你写的结果吗？</strong>
+      <p>我的规则　<span id="reviewRule">${esc(p.answer)}</span></p>
+      <p>最后一项测试　<span id="reviewCheck">${esc(lines(p.checks).at(-1))}</span></p>
+      <small id="reviewCue">${reviewCue(p.answer)}</small>
+      ${actions(btn('reviewRule', '回去改规则', 'quiet'), btn('reviewCheck', '回去改测试', 'quiet'))}
+      ${ask}<small>AI 可能理解错。对照上面两句话，自己决定要改哪里。</small>${question}</div>`;
+  }
+  return `<div class="advice">${ask}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${question}</div>`;
 }
 function promptReview() {
   if (p.mode === 2) {
@@ -1228,6 +1239,13 @@ async function action(op, b) {
       save();
       return op === 'context' ? manual('build', true) : invoke('build');
     }
+    case 'reviewRule':
+    case 'reviewCheck': {
+      const field = op === 'reviewRule' ? $('#answer') : $('#checks');
+      field.focus();
+      field.scrollIntoView({ block: 'center' });
+      return;
+    }
     case 'hint':
       return invoke('hint');
     case 'manualhint':
@@ -1425,6 +1443,11 @@ document.addEventListener('input', (e) => {
     else sheet.textContent = value;
   }
   if ($('#tips')) $('#tips').textContent = tips();
+  if (id === 'answer' && $('#reviewRule')) {
+    $('#reviewRule').textContent = value;
+    $('#reviewCue').textContent = reviewCue(value);
+  }
+  if (id === 'checks' && $('#reviewCheck')) $('#reviewCheck').textContent = lines(value).at(-1) || '';
   if ($('#walkGuide')) $('#walkGuide').hidden = !canWalk(p);
   if (id === 'command' && $('[data-do=replay]')) $('[data-do=replay]').disabled = !canReplay();
   save();

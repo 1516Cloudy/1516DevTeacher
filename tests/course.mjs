@@ -130,8 +130,11 @@ test('分步引导只使用学员给出的界面、规则、保存和测试决�
   const review = coachPrompt(p);
   for (const key of ['scope', 'rule', 'normal', 'edge'])
     assert.ok(review.prompt.includes(draft[key]));
+  assert.ok(review.prompt.includes(`学员的规则：${draft.rule}\n学员最后一次测试：${draft.edge}`));
   assert.doesNotMatch(review.prompt, /过时指令/);
   assert.match(review.system, /不代写/);
+  p.checks = '\n ';
+  assert.match(coachPrompt(p).prompt, /未填写/);
 });
 
 test('输入时只追问当前步骤的明确问题，点击下一步时才要求答全', () => {

@@ -589,6 +589,12 @@ async function exercise(playback) {
     $('#' + id).value,
   ]);
   const decisions = ['超过一分钟提醒', '开始后两秒显示 2', '经过 61 秒时出现提醒'];
+  check(
+    $('#reviewRule').textContent === $('#answer').value &&
+      $('#reviewCue').textContent.includes('刚好等于') &&
+      $('#reviewCheck').textContent.includes(decisions[2]),
+    '跟练无需模型也应能核对规则和最后一个例子',
+  );
   await click('hint');
   check(
     decisions.every((text) => $('#outgoing')?.value.includes(text)),
@@ -603,6 +609,20 @@ async function exercise(playback) {
       guidedAnswers.every(([id, value]) => $('#' + id).value === value),
     '教练追问应单独展示并保留学员的原话',
   );
+  await click('reviewRule');
+  check(document.activeElement === $('#answer'), '应能直接返回规则输入框');
+  const rule = $('#answer').value;
+  fill('answer', '用时 < 60 秒不提醒');
+  check($('#reviewRule').textContent === '用时 < 60 秒不提醒', '规则对照没有随修改更新');
+  fill('answer', '点击结束才提醒');
+  check(!$('#reviewCue').textContent, '修改规则后应移除不适用的数字检查');
+  fill('answer', rule);
+  await click('reviewCheck');
+  check(document.activeElement === $('#checks'), '应能直接返回测试输入框');
+  const checks = $('#checks').value;
+  fill('checks', checks + '\n输入 <b> 也能计时\n');
+  check($('#reviewCheck').textContent === '输入 <b> 也能计时', '应按纯文本显示最后一项非空测试');
+  fill('checks', checks);
   await click('planNext');
   check(
     decisions.every((text) => $('#command').value.includes(text)) &&
