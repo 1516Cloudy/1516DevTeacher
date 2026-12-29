@@ -14,6 +14,7 @@ const {
   checkGuideStep,
   checkPlan,
   coachPrompt,
+  comparison,
   demonstration,
   examples,
   guideFeedback,
@@ -132,6 +133,8 @@ test('从一次失败提炼新检查，后续改版保留例子，去掉原故�
   addVersion(p, page('<button>小数加法</button>'), '模型');
   const fixed = p.versions[1];
   assert.deepEqual(fixed.repair, { issue, check });
+  assert.equal(comparison(p).after, check);
+  assert.equal(comparison(p).keep, undefined);
   assert.equal(p.repairDraft, undefined);
   assert.throws(() => pass(p, '确认整数和负数', old.length, true, ''), /逐项/);
   assert.equal(fixed.passed, false);
@@ -162,6 +165,8 @@ test('已有检查时须单独确认重试，恢复旧版或再次修复不串�
   repairNext(p, next);
   addVersion(p, page('<button>保存正数</button>'), '模型');
   assert.deepEqual(p.versions[2].repair, { issue: next, check: '' });
+  assert.equal(comparison(p).from, 1);
+  assert.equal(comparison(p).after, next);
   restore(p, 0);
   repairNext(p, '输 0 后多了一条记录。', '记 0 元时提示必须大于零');
   restore(p, 1);
@@ -172,6 +177,28 @@ test('已有检查时须单独确认重试，恢复旧版或再次修复不串�
   assert.equal(fixed.repair.issue, issue);
   assert.equal(fixed.issue, next);
   pass(p, '负数已被拒绝，刷新后记录在', old.length, true, '', true);
+});
+
+test('对照试用沿用实际起点，区分新增、修改和保留的检查', () => {
+  const p = guided();
+  assert.equal(comparison(p), null);
+  accept(p);
+  const [original, keep] = p.versions[0].checks;
+  revision(p);
+  changeNext(p, modification, extraCheck);
+  addVersion(p, changed, '模型');
+  assert.deepEqual(comparison(p), { from: 0, before: undefined, after: extraCheck, keep: original });
+  restore(p, 0);
+  revision(p);
+  const replacement = '合计 10 元时记负 2 元，退款后合计 8 元';
+  p.checkDraft = { 0: replacement };
+  changeNext(p, '允许用负数退款', '');
+  addVersion(p, page('<button>记退款</button>'), '模型');
+  assert.deepEqual(comparison(p), { from: 0, before: original, after: replacement, keep });
+  for (const parent of [undefined, null, -1, '0', 0.5, 2, 3]) {
+    p.versions[2].parent = parent;
+    assert.equal(comparison(p), null);
+  }
 });
 
 test('分步引导只使用学员给出的界面、规则、保存和测试决定', () => {

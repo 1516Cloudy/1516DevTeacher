@@ -132,6 +132,33 @@ async function exercise(playback) {
     await click('import');
     check(!$('#modal').open && button('pass'), '手动导入未转到验收');
   }
+  async function compare(examples, reset = false) {
+    const frame = $('#canvas iframe');
+    const note = '已试过原来的功能，还要对照结果';
+    fill('observed', note);
+    $('.tests input').click();
+    const snapshot = localStorage.getItem('1516:teacher:projects:v2');
+    await click('compare');
+    const before = $('#compareBefore iframe');
+    check(
+      $('#modal').open && before && $('#compareAfter iframe') &&
+        examples.every((text) => $('.compare-guide').textContent.includes(text)),
+      '应同时提供两版可操作的预览和本次例子',
+    );
+    if (reset) {
+      await click('resetComparison');
+      check(!before.isConnected && $('#compareBefore iframe') && $('#compareAfter iframe'), '重试应重新载入两版');
+    }
+    await click('noteComparison');
+    check(
+      !$('#modal').open && !$('#modal iframe') && $('#canvas iframe') === frame &&
+        document.activeElement === $('#observed') && $('#observed').value === note &&
+        $('.tests input').checked && document.querySelectorAll('.tests :checked').length === 1 &&
+        localStorage.getItem('1516:teacher:projects:v2') === snapshot,
+      '对照后保留主预览、勾选、实测草稿和版本，回到实测输入框',
+    );
+    $('.tests input').click();
+  }
   await until(() => button('startLesson'), '工作台未能加载');
   check(
     button('ledger')?.textContent.includes('跟着做') && button('startLesson').textContent.includes('示范'),
@@ -142,6 +169,7 @@ async function exercise(playback) {
   const demoPlan = { first: $('#first').value, steps: $('#steps').value };
   await click('planNext');
   await click('replay');
+  check(!button('compare'), '初版没有可以对照的版本');
   await accept(3, '记账本示范已载入，核对三项要求');
   await home(0, 0);
   check(
@@ -187,6 +215,7 @@ async function exercise(playback) {
   await answer(changed);
   const checklist = () => [...document.querySelectorAll('.tests label')].map((el) => el.textContent);
   const previous = checklist();
+  await compare([test, previous[1]], true);
   await accept(4, '检查原来的三项功能和新增清空操作');
   const assisted = '本次练习 · 空白改版 · 教练追问 1 次 · 看过示例提示';
   check($('.practice').textContent.includes(assisted), '改版没有区分示例提示和教练追问');
@@ -324,6 +353,7 @@ async function exercise(playback) {
     `<details><summary>清空</summary><button onclick="localStorage.clear();renderRecords([]);calculateTotal([])">确认</button></details></body>`,
   );
   await answer(confirmed);
+  await compare([test, replacement, previous[1]]);
   const updated = checklist();
   check(
     !updated.includes(test) &&
@@ -459,6 +489,7 @@ async function exercise(playback) {
   await click('close');
   await click('build');
   await answer(counter);
+  await compare([feedback]);
   check($('#previousIssue').textContent.includes(feedback), '复测时应能对照原问题');
   for (const item of document.querySelectorAll('.tests input')) item.click();
   fill('observed', '初始为零，点击两次显示二');

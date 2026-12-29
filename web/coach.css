@@ -738,6 +738,56 @@ dialog::backdrop {
 dialog p {
   margin: 14px 0;
 }
+dialog:has(.comparison) {
+  width: min(96vw, 1240px);
+  max-width: 96vw;
+  max-height: 96dvh;
+  padding: clamp(12px, 2vw, 24px);
+}
+.compare-guide {
+  margin: 10px 0 6px;
+  padding: 7px 14px;
+  border-left: 3px solid #82b49d;
+  background: #f2f8f3;
+  max-height: 22dvh;
+  overflow: auto;
+}
+.compare-guide p {
+  margin: 3px 0;
+  white-space: pre-wrap;
+}
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.comparison section {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.comparison h3 {
+  background: var(--soft);
+  padding: 8px 14px;
+  margin: 0;
+}
+.comparison section:last-child h3 {
+  background: var(--mint);
+  color: var(--green);
+}
+.sample {
+  height: clamp(330px, calc(96dvh - 365px), 680px);
+}
+@media (max-width: 800px) {
+  .comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sample {
+    height: clamp(310px, 54dvh, 530px);
+  }
+}
 .guideSteps {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

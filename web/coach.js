@@ -37,6 +37,7 @@ import {
   restore,
   changeQuestion,
   changeNote,
+  comparison,
   draftChanges,
   vagueCheck,
   changeNext,
@@ -99,12 +100,18 @@ function tell(message) {
   toast.hidden = false;
   timer = setTimeout(() => (toast.hidden = true), 5500);
 }
+const comparisonFrames = [];
+function clearComparison() {
+  for (const dispose of comparisonFrames.splice(0)) dispose();
+}
 function popup(title, body) {
+  clearComparison();
   modal.innerHTML = `<div class="row"><h2 id="caption">${esc(title)}</h2>${btn('close', '关闭', 'quiet')}</div>${body}<p class="error" id="issue" role="alert"></p>`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
 function close() {
+  clearComparison();
   modal.close();
   modal.replaceChildren();
 }
@@ -641,6 +648,41 @@ function retestPanel(v) {
       : '<label class="confirm-fix"><input id="confirmedFix" type="checkbox"><span>我按上次的操作重试，确认问题已解决</span></label>'
   }`;
 }
+function compareVersions(v) {
+  const pair = comparison(p);
+  if (!pair || p.stage !== 'test') return;
+  const sides = [
+    ['compareBefore', `修改前 · 第 ${pair.from + 1} 版`, p.versions[pair.from]],
+    ['compareAfter', `修改后 · 第 ${p.current + 1} 版`, v],
+  ];
+  const panels = sides.map(([id, title]) =>
+    `<section><h3>${title}</h3><p class="error" role="alert"></p><div class="sample" id="${id}"></div></section>`,
+  );
+  popup(
+    '用同一组输入试两版',
+    `<div class="compare-guide">
+      ${pair.before ? `<p><strong>原来的规则</strong>　${esc(pair.before)}</p>` : ''}
+      <p><strong>${v.repair ? '重试上次出错的操作' : '这次要改的地方'}</strong>　${esc(pair.after || '先想一想，哪一步的结果应该不同？')}</p>
+      <p><strong>再试一项应该保持的功能</strong>　${esc(pair.keep || '自己选一个原来做对的例子。')}</p>
+    </div>
+    <small>两份副本各自从空白数据开始，关闭后清空。要确认旧记录还在，请回到作品预览。</small>
+    <div class="comparison">${panels.join('')}</div>
+    <p>哪一步的结果变了？哪一步和原来一样？把看到的结果写下来。</p>` +
+      actions(btn('noteComparison', '回去记录实测', 'primary'), btn('resetComparison', '清空副本再试', 'light')),
+  );
+  for (const [id, title, version] of sides) {
+    const container = $('#' + id);
+    const warning = container.previousElementSibling;
+    // Omit the project key. Each sample keeps its own temporary data in memory.
+    const dispose = mount(container, version.html, {
+      onError(message) {
+        warning.textContent = message;
+      },
+    });
+    container.querySelector('iframe').title = title;
+    comparisonFrames.push(dispose);
+  }
+}
 function lesson() {
   const idx = { plan: 0, change: 1, prompt: 1, test: 2, done: 3 }[p.stage],
     v = active();
@@ -782,6 +824,9 @@ function lesson() {
         '请操作作品预览，核对每项结果。有一项不符，就把问题交给 AI 修复。',
       ) +
       retestPanel(v) +
+      (comparison(p)
+        ? `<div class="hint">先想一想，什么应该变，什么要保持原样？${btn('compare', '对照试用两版', 'light')}</div>`
+        : '') +
       `${v.replay ? '<p class="hint">这是示范验收练习。修复示范也会保留在这里。想练习从头开发，可以回到「我的项目」选题跟练。</p>' : ''}${btn('jumpPreview', '去操作作品 ↓', 'light jump')}<div class="tests">${v.checks.map((item, i) => `<label><input type="checkbox" value="${i}"><span>${esc(item)}</span></label>`).join('')}</div>` +
       field(
         v.repair ? '重新操作后，实际看到了什么？' : '实际看到了什么',
@@ -1331,6 +1376,12 @@ async function action(op, b) {
       break;
     case 'reload':
       return run(v.html, p.id);
+    case 'compare':
+    case 'resetComparison':
+      return compareVersions(v);
+    case 'noteComparison':
+      close();
+      return $('#observed').focus();
     case 'pass':
       pass(
         p,

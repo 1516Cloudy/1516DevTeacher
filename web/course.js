@@ -424,6 +424,26 @@ export function changeNote(changes = []) {
     .map(({ before, after }) => `原检查（已替换）：${before}\n新检查：${after || '待填写'}`)
     .join('\n');
 }
+export function comparison(p) {
+  const v = p.versions[p.current];
+  // A learner can restore an older version and make a new branch from it.
+  const from = v?.parent;
+  if (!Number.isInteger(from) || from < 0 || from >= p.current) return null;
+  const previous = p.versions[from];
+  if (!previous) return null;
+  const oldChecks = new Set(previous.checks);
+  const changed = v.changes?.[0];
+  return {
+    from,
+    before: changed?.before,
+    after: v.repair
+      ? v.repair.check || v.repair.issue
+      : changed?.after || v.checks.find((item) => !oldChecks.has(item)),
+    // A repair can target an existing check. Let the learner choose an
+    // unaffected operation instead of calling the failed one a working example.
+    keep: v.repair ? undefined : v.checks.find((item) => oldChecks.has(item)),
+  };
+}
 export function changeNext(p, command, test) {
   const v = p.versions[p.current];
   if (p.stage !== 'change' || !v?.passed) throw Error('请先验收当前版本。');
