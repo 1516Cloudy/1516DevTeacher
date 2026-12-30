@@ -397,6 +397,28 @@ export function checkIssue(text) {
   )
     throw Error('请补充复现步骤。点了什么，原本应该看到什么，实际又看到了什么？');
 }
+export const repairLabel = (v) => v.repairInput ? '继续写修复反馈' : '发现问题，去修复';
+function repairCommand(issue, error) {
+  return [
+    '请复现并修复这个问题，保留其他行为。',
+    issue,
+    error,
+    '修复后请重新检查本次验收要求。',
+  ].filter(Boolean).join('\n');
+}
+function keepRepairInput(p) {
+  const v = p.versions[p.current];
+  const { check = '', error = '' } = p.repairDraft || {};
+  // Keep hand edits for comparison only. Deleting a notice must also clear
+  // its form field, even if the preview reports the same error again.
+  const edited = p.command !== repairCommand(p.fix, error);
+  v.repairInput = {
+    feedback: p.fix,
+    retest: check,
+    error: p.command.includes(error) ? error : '',
+    previousCommand: edited ? p.command : p.alternateCommand,
+  };
+}
 export function repairNext(p, feedback, retest = '', error = '') {
   const v = p.versions[p.current];
   if (p.stage !== 'test' || !v || v.passed) throw Error('请先试用待验收的版本。');
@@ -414,12 +436,10 @@ export function repairNext(p, feedback, retest = '', error = '') {
   v.issue = p.fix = issue;
   p.repairDraft = { check, error: error.trim() };
   p.checks = [check, ...v.checks].filter(Boolean).join('\n');
-  p.command = [
-    '请复现并修复这个问题，保留其他行为。',
-    issue,
-    p.repairDraft.error,
-    '修复后请重新检查本次验收要求。',
-  ].filter(Boolean).join('\n');
+  p.command = repairCommand(issue, p.repairDraft.error);
+  const previous = v.repairInput?.previousCommand;
+  if (previous?.trim() && previous !== p.command) p.alternateCommand = previous;
+  delete v.repairInput;
   p.stage = 'prompt';
 }
 export function draftChanges(p) {
@@ -492,6 +512,7 @@ function clearDraft(p) {
 export function restore(p, i) {
   const old = p.versions[i];
   if (!old) throw Error('没有找到这个版本。');
+  if (p.stage === 'prompt' && p.fix) keepRepairInput(p);
   clearDraft(p);
   Object.assign(p, {
     current: i,
@@ -629,7 +650,7 @@ export function pass(p, actual, checked, ready, error, confirmedFix = false) {
   if (!v || p.stage !== 'test' || !ready || error) throw Error('预览尚未就绪或有运行错误，请先处理。');
   const result = compact(actual);
   if (failedCheck(actual))
-    throw Error('请点「发现问题，去修复」，写下你做了什么、原本期待什么、实际看到了什么。');
+    throw Error(`请点「${repairLabel(v)}」，写下你做了什么、原本期待什么、实际看到了什么。`);
   if (v.repair && !v.repair.check && !confirmedFix)
     throw Error('请照着上次出错的操作再试一次，确认问题已解决后勾选。');
   if (vagueCheck(actual) || /^(?:成功了?|完成了?|测试通过|都正常|没有问题|OK)$/i.test(result))
@@ -637,6 +658,7 @@ export function pass(p, actual, checked, ready, error, confirmedFix = false) {
   if (checked !== v.checks.length || actual.trim().length < 2)
     throw Error('请亲自试用，逐项核对并写下实际结果。');
   v.observed = actual.trim();
+  delete v.repairInput;
   v.passed = true;
   v.accepted = Date.now();
   p.stage = 'done';

@@ -151,6 +151,52 @@ test('从一次失败提炼新检查，后续改版保留例子，去掉原故�
   pass(p, '能撤销，小数合计正确', old.length + 2, true, '');
 });
 
+test('返回修复表单保留草稿，旧指令仅供对照，下一版只用本次确认的要求', () => {
+  const p = guided();
+  const original = p.versions[0];
+  const firstIssue = '输入零后多了一条记录。';
+  const check = '记 0 元时提示必须大于零';
+  const error = '测试运行提示';
+  repairNext(p, firstIssue, check, error);
+  const extra = '另查上次手写的这句话。';
+  p.command = p.command.replace(error, extra);
+  const manual = p.command;
+  restore(p, p.current);
+  assert.equal(p.stage, 'test');
+  assert.equal(p.command, original.command);
+  assert.deepEqual(original.repairInput, {
+    feedback: firstIssue, retest: check, error: '', previousCommand: manual,
+  });
+  const update = '已拒绝零元，但点保存后合计变成了零。';
+  for (let n = 0; n < 2; n++) {
+    repairNext(p, update, check);
+    assert.equal(original.repairInput, undefined);
+    assert.equal(p.alternateCommand, manual);
+    const { prompt } = buildPrompt(p);
+    assert.ok(prompt.includes(update) && prompt.includes(check));
+    for (const text of [firstIssue, extra, error]) {
+      assert.ok(!prompt.includes(text));
+      assert.ok(!practiceReport([p]).includes(text));
+    }
+    if (!n) restore(p, p.current);
+  }
+  addVersion(p, changed, '模型');
+  assert.equal(p.alternateCommand, undefined);
+  assert.equal(p.versions[1].repairInput, undefined);
+  assert.deepEqual(p.versions[1].repair, { issue: update, check });
+  repairNext(p, '刷新后发现记录丢失。', '刷新后明细还在', error);
+  p.command += extra;
+  restore(p, 0);
+  assert.equal(original.repairInput, undefined);
+  restore(p, 1);
+  const fixed = p.versions[1];
+  assert.equal(fixed.repairInput.retest, '刷新后明细还在');
+  assert.equal(fixed.repairInput.error, error);
+  assert.ok(fixed.repairInput.previousCommand.endsWith(extra));
+  pass(p, '核对两笔，合计正确', fixed.checks.length, true, '');
+  assert.equal(fixed.repairInput, undefined);
+});
+
 test('已有检查时须单独确认重试，恢复旧版或再次修复不串用问题和草稿', () => {
   const p = guided();
   const issue = '输入负数仍保存成功。';

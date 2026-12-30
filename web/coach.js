@@ -26,6 +26,7 @@ import {
   project,
   checkPlan,
   checkCommand,
+  repairLabel,
   repairNext,
   coachPrompt,
   planPrompt,
@@ -599,7 +600,12 @@ function prepareGuidedCommand() {
   p.commandBase = next;
 }
 function commandComparison() {
-  if (!p.alternateCommand || p.fix || p.mode !== 1) return '';
+  if (!p.alternateCommand) return '';
+  if (p.fix)
+    return `<details open id="commandComparison"><summary>上次手改的修复指令</summary>
+      <p>这份草稿只供对照。要保留哪一句，请把它写进下方的指令里。</p>
+      <textarea aria-label="上次手改的修复指令" readonly id="alternateCommand" rows="4">${esc(p.alternateCommand)}</textarea></details>`;
+  if (p.mode !== 1) return '';
   return `<details open id="commandComparison"><summary>方案改过了，核对两份指令</summary>
     <p>你上次补写的要求还适用吗？对照新方案，把要保留的内容写进下方编辑框。只有编辑框里的指令会随当前方案发送。</p>
     <label>另一份草稿<textarea readonly id="alternateCommand" rows="5">${esc(p.alternateCommand)}</textarea></label>
@@ -644,23 +650,36 @@ function promptReview() {
     <h3>提前写下可以验证的结果</h3>${bullets(lines(p.checks))}
     <p>合上这段说明，在下面的指令里找出那条规则和检验它的例子。如果缺了一项，返回上一步补全。</p></details>`;
 }
-function repairPanel(v, draft) {
+function repairStatus(draft) {
+  if (memoryOnly) return '草稿未能保存，刷新前请先复制。';
+  return draft
+    ? '草稿已保存在这个浏览器。核对后点「继续写修复反馈」。'
+    : '可以来回试，草稿只留在当前浏览器的这一版。';
+}
+function repairPanel(v) {
   const guided = p.mode === 1;
+  const draft = v.repairInput;
+  const previous = v.repair
+    ? `<details><summary>回看上次的问题</summary><blockquote>${esc(v.repair.issue)}</blockquote>${
+        guided ? '<p>照着上次的步骤再试。哪一步已经对了？从哪一步开始，结果还和预期不同？</p>' : ''
+      }</details>`
+    : '';
   popup(
     '告诉 AI 哪里需要修复',
-    field(
-      '做了什么，应该怎样，实际怎样',
-      'feedback',
-      v.issue || v.observed,
-      '写下能再次遇到同一问题的操作',
-      3,
-    ) +
+    previous +
+      field(
+        '做了什么，应该怎样，实际怎样',
+        'feedback',
+        draft?.feedback ?? (v.issue || v.observed),
+        '写下能再次遇到同一问题的操作',
+        3,
+      ) +
       field('运行提示 · 可删改', 'error', draft?.error ?? runtimeError, '没有则留空', 1) +
       `<details><summary>原来的检查能发现这个问题吗？</summary>${bullets(v.checks)}</details>` +
       field(
         '补一项检查 · 清单已有就留空',
         'retest',
-        draft?.check,
+        draft?.retest,
         guided ? '例如，记 0.10 元和 0.20 元，合计应增加 0.30 元' : '操作和正确结果',
         2,
         800,
@@ -668,7 +687,8 @@ function repairPanel(v, draft) {
       (guided
         ? '<p>这里写操作和正确结果。下次改版再试这个例子，就能发现同样的错误。</p>'
         : '<small>补充的检查会带到下次改版。</small>') +
-      actions(btn('fix', '整理修复指令', 'primary')),
+      actions(btn('fix', '整理修复指令', 'primary'), btn('checkWork', '回到作品核对', 'light')) +
+      `<small id="repairStatus">${repairStatus(draft)}</small>`,
   );
 }
 function retestPanel(v) {
@@ -883,7 +903,10 @@ function lesson() {
             : '写下你的操作、看到的结果和遇到的问题。',
         2,
       ) +
-      actions(btn('pass', '验收通过 →', 'primary'), btn('repair', '发现问题，去修复', 'light'));
+      actions(
+        btn('pass', '验收通过 →', 'primary'),
+        btn('repair', repairLabel(v), 'light'),
+      );
   } else {
     card =
       intro(
@@ -1382,11 +1405,9 @@ async function action(op, b) {
       break;
     case 'back':
       if (p.fix) {
-        const draft = p.repairDraft;
-        if (draft?.error && !p.command.includes(draft.error)) draft.error = '';
         restore(p, p.current);
         render();
-        return repairPanel(v, draft);
+        return repairPanel(v);
       }
       // Projects saved on the prompt screen before draft comparison shipped.
       if (p.mode === 1) p.commandBase ??= demonstration(p);
@@ -1446,6 +1467,10 @@ async function action(op, b) {
       break;
     case 'repair':
       return repairPanel(v);
+    case 'checkWork':
+      close();
+      $('#canvas iframe')?.focus({ preventScroll: true });
+      return $('.viewer').scrollIntoView({ block: 'nearest' });
     case 'fix':
       repairNext(p, requireValue('feedback'), $('#retest').value, $('#error').value);
       delete v.verification;
@@ -1581,6 +1606,14 @@ document.addEventListener(
 document.addEventListener('input', (e) => {
   if (!p) return;
   const { id, value } = e.target;
+  if (p.stage === 'test' && ['feedback', 'retest', 'error'].includes(id)) {
+    const draft = (active().repairInput ??= {});
+    draft[id] = value;
+    $('[data-do=repair]').textContent = repairLabel(active());
+    save();
+    $('#repairStatus').textContent = repairStatus(draft);
+    return;
+  }
   if (id.startsWith('guide-') && p.guideDraft) {
     p.guideDraft[id.slice(6)] = value;
     guideCue();

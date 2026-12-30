@@ -475,6 +475,37 @@ async function exercise(playback) {
   await click('fix');
   check($('#modal').open && $('#issue').textContent.includes('复现'), '修复前应追问具体操作和结果');
   const feedback = '打开后显示一，应该从零开始。';
+  const scratch = '手写的运行提示，稍后删除。';
+  const retryCheck = '不点按钮，数字停在零。';
+  const preview = $('#canvas iframe');
+  fill('feedback', feedback);
+  fill('error', scratch);
+  fill('retest', retryCheck);
+  await click('checkWork');
+  check(
+    !$('#modal').open && $('#canvas iframe') === preview && $('.tests input').checked &&
+      button('repair').textContent.includes('继续写') && !$('#observed').value,
+    '回到作品核对应保留当前预览和勾选，草稿不能替代实测',
+  );
+  await click('notes');
+  check(
+    [feedback, scratch, retryCheck].every((text) => !$('#modal').textContent.includes(text)),
+    '未整理的草稿不应写入开发笔记',
+  );
+  await click('close');
+  fill('observed', '重新操作时显示一');
+  await click('home');
+  await click('openCurrent');
+  await click('repair');
+  check(
+    $('#feedback').value === feedback && $('#error').value === scratch && $('#retest').value === retryCheck,
+    '回到同一版本继续修复应恢复草稿，不被新实测覆盖',
+  );
+  fill('feedback', '');
+  fill('error', '');
+  await click('close');
+  await click('repair');
+  check(!$('#feedback').value && !$('#error').value, '清空的问题和提示不应自动填回');
   fill('feedback', feedback);
   fill('retest', '打开时是零！');
   await click('fix');
@@ -490,8 +521,19 @@ async function exercise(playback) {
   );
   await click('close');
   await click('build');
+  check(
+    !$('#outgoing').value.includes(scratch) && !$('#outgoing').value.includes(retryCheck),
+    '不应把删去的提示和测试发给模型',
+  );
   await answer(counter);
   check(!$('.tests :checked') && !$('#observed').value, '修复版需要重新核对，不能带入上版勾选');
+  await click('repair');
+  check(
+    $('#modal details').textContent.includes(feedback) && !$('#feedback').value &&
+      !$('#retest').value && !$('#error').value,
+    '再次修复可以回看上次问题，但不能把上次的问题当作这次的实测',
+  );
+  await click('close');
   await compare([feedback]);
   check($('#previousIssue').textContent.includes(feedback), '复测时应能对照原问题');
   for (const item of document.querySelectorAll('.tests input')) item.click();
@@ -885,8 +927,11 @@ async function exercise(playback) {
   fill('retest', '刚好 60 秒时不提醒');
   fill('error', '可删掉的运行提示');
   await click('fix');
-  fill('command', $('#command').value.replace('可删掉的运行提示', ''));
+  const ownEdit = '只改时间判断，保留按钮名称。';
+  fill('command', $('#command').value.replace('可删掉的运行提示', ownEdit));
   await click('back');
+  await click('close');
+  await click('repair');
   check(
     $('#feedback').value === early && $('#retest').value === '刚好 60 秒时不提醒' && !$('#error').value,
     '返回修改应保留问题与例子，并尊重已删除的运行提示',
@@ -894,12 +939,14 @@ async function exercise(playback) {
   fill('retest', boundary);
   await click('fix');
   check(
-    [boundary, ...checks.split('\n')].every((s) => $('#repairReview').innerText.includes(s)),
-    '发送前应能核对新旧检查',
+    [boundary, ...checks.split('\n')].every((s) => $('#repairReview').innerText.includes(s)) &&
+      $('#alternateCommand').readOnly && $('#alternateCommand').value.includes(ownEdit),
+    '发送前应能核对新旧检查和上次的手写指令',
   );
   await click('build');
   check(
-    $('#outgoing').value.includes(early) && $('#outgoing').value.endsWith(`${boundary}\n${checks}`),
+    $('#outgoing').value.includes(early) && $('#outgoing').value.endsWith(`${boundary}\n${checks}`) &&
+      !$('#outgoing').value.includes(ownEdit) && !$('#outgoing').value.includes('可删掉的运行提示'),
     '应带上原问题和更新后的检查',
   );
   await answer(timer.replace('开始计时', '开始倒计时'));
