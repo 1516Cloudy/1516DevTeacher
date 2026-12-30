@@ -178,6 +178,7 @@ async function exercise(playback) {
   );
   await click('open');
   await click('change');
+  check(!$('#reviewCue'), '改版不应显示跟练的规则提醒');
   check($('.lesson').textContent.includes('记账本示范已载入，核对三项要求'), '改版时缺少上次实测');
   fill('command', '帮我改好一点');
   fill('newCheck', '试一下');
@@ -409,7 +410,7 @@ async function exercise(playback) {
   fill('idea', idea);
   await click('create');
   check(
-    !$('#steps').value && !$('#checks').value && !button('walk'),
+    !$('#steps').value && !$('#checks').value && !button('walk') && !$('#reviewCue'),
     '独立练习不应预填步骤或验收项',
   );
   fill('title', '运动计数');
@@ -732,6 +733,20 @@ async function exercise(playback) {
   const rule = $('#answer').value;
   fill('answer', '用时 < 60 秒不提醒');
   check($('#reviewRule').textContent === '用时 < 60 秒不提醒', '规则对照没有随修改更新');
+  const originalChecks = $('#checks').value;
+  fill('answer', '输入仅接受正整数');
+  check(
+    ['1.5', '拒绝', '当成 1'].every((part) => $('#reviewCue').textContent.includes(part)) &&
+      $('#checks').value === originalChecks,
+    '整数限制应追问如何区分拒绝和截断，不能代写验收办法',
+  );
+  fill('answer', '页数必须是整数，超过 20 页提醒');
+  check(
+    ['1.5', '刚好等于'].every((part) => $('#reviewCue').textContent.includes(part)),
+    '整数限制和阈值应同时提醒',
+  );
+  fill('answer', '允许输入整数或小数，结果显示为整数');
+  check(!$('#reviewCue').textContent, '仅限制显示格式时不应提醒拒绝小数');
   fill('answer', '点击结束才提醒');
   check(!$('#reviewCue').textContent, '修改规则后应移除不适用的数字检查');
   fill('answer', rule);

@@ -551,9 +551,19 @@ function checkEditor(item, i) {
 }
 const steps = ['需求和步骤', '指挥 AI', '试用验收', '交付'];
 function reviewCue(rule) {
-  return /超过|低于|高于|大于|小于|多于|少于|至少|至多|不满|[<>≤≥]/.test(rule)
-    ? '试试刚好等于这个数，再试一个略小、一个略大的数。哪几次应该触发这条规则？'
-    : '';
+  const cues = [];
+  if (/超过|低于|高于|大于|小于|多于|少于|至少|至多|不满|[<>≤≥]/.test(rule))
+    cues.push('试试刚好等于这个数，再试一个略小、一个略大的数。哪几次应该触发这条规则？');
+  const text = rule.replace(/\s/g, '');
+  const integerOnly =
+    /(?:^|[^不无])(?:[只仅](?:能|可|接受|允许|限)?|须|要求)(?:输入|填入|填写|填|是|为)?(?:正|非负|大于[0零]的)?整数(?!部分|[或和、]小数)/;
+  if (
+    integerOnly.test(text) ||
+    /^(?:正|非负)?整数[。！]?$/.test(text) ||
+    /(?:拒绝|不接受|不允许|不能|不得)(?:输入|填写)?小数/.test(text)
+  )
+    cues.push('输入 1.5 后，从哪里能看出软件是拒绝了这次输入，还是把它当成 1 处理了？');
+  return cues.join(' ');
 }
 function advice() {
   const entry = p.hints?.at(-1);

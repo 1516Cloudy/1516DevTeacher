@@ -340,7 +340,8 @@ test('需求追问带上用户补充，开发指令包含步骤、验收和学�
   assert.ok(prompt.includes(p.command));
   assert.match(system, /HTML/);
   assert.match(system, /localStorage/);
-  assert.doesNotMatch(prompt, /private-publish-secret|当前源码/);
+  assert.match(system, /若要求输入整数.*Number\.isSafeInteger.*不能用 parseInt/);
+  assert.doesNotMatch(prompt, /private-publish-secret|当前源码|旧记录可能/);
 });
 
 test('课程方案支持代码块，缺字段、坏 JSON 和不可用的步骤均拒绝导入', () => {
@@ -441,6 +442,7 @@ test('改版保留旧验收要求和当前源码，新增检查项也要实际�
   assert.throws(() => changeNext(p, modification, `${extraCheck}\n${old.checks[0]}`));
   changeNext(p, modification, `${extraCheck}\n${extraCheck}`);
   const { prompt } = buildPrompt(p);
+  assert.match(prompt, /旧记录可能缺少新字段.*首次打开/);
   for (const part of [modification, first, extraCheck, ...old.checks]) assert.ok(prompt.includes(part));
   addVersion(p, changed, '外部 AI');
   const v = p.versions[1];
