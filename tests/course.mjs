@@ -233,6 +233,46 @@ test('分步引导只使用学员给出的界面、规则、保存和测试决�
   assert.match(coachPrompt(p).prompt, /未填写/);
 });
 
+test('跟练把保存决定变成可修改的刷新检查，最后仍用边界例子追问，改版沿用已确认的检查', () => {
+  const draft = {
+    scope: '帮自己记支出',
+    action: '填金额，点记一笔',
+    result: '显示记录和合计',
+    rule: '负数不计入',
+    storage: '下次打开保留记录和合计',
+    normal: '记 8 元和 2 元，合计增加 10 元',
+    edge: '输入负数，合计不变',
+  };
+  const plan = guidedPlan(draft);
+  const [normal, refresh, edge] = lines(plan.checks);
+  assert.equal(normal, draft.normal);
+  assert.match(refresh, /刷新预览.*下次打开保留记录和合计/);
+  assert.equal(edge, draft.edge);
+  const p = Object.assign(project('记支出'), plan);
+  const review = coachPrompt(p).prompt;
+  assert.ok(review.includes(`之前的测试：${normal}\n${refresh}`));
+  assert.ok(review.includes(`学员最后一次测试：${edge}`));
+  const specific = '刷新预览，刚才两笔还在，合计还是 10 元';
+  p.checks = p.checks.replace(refresh, specific);
+  p.command = demonstration(p);
+  assert.ok(buildPrompt(p).prompt.includes(specific));
+  assert.ok(!buildPrompt(p).prompt.includes(refresh));
+  addVersion(p, first, '手动导入');
+  accept(p);
+  revision(p);
+  assert.deepEqual(lines(p.checks), [normal, specific, edge]);
+
+  for (const storage of ['金额和用途', '不保留草稿，只保存支出', '不存姓名，只记金额', '刷新后不清空', '记录\n合计']) {
+    const checks = lines(guidedPlan({ ...draft, storage }).checks);
+    assert.equal(checks.length, 3);
+    assert.ok(checks[1].includes(storage.replace('\n', ' ')));
+    assert.equal(checks[2], edge);
+  }
+  for (const storage of ['无需保存', '关闭后不保留', '不存', '临时计算', '刷新后清空']) {
+    assert.deepEqual(lines(guidedPlan({ ...draft, storage }).checks), [normal, edge]);
+  }
+});
+
 test('输入时只追问当前步骤的明确问题，点击下一步时才要求答全', () => {
   for (const [index, { fields }] of walkthrough.entries()) {
     assert.equal(guideFeedback(index, {}), '');

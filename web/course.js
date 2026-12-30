@@ -150,7 +150,7 @@ export const walkthrough = [
   },
   {
     title: '数据保存',
-    why: '想象关掉页面再打开。记账本要找回记录，临时计算器可以从头开始。',
+    why: '想象关掉页面再打开。记账本要找回记录，临时计算器可以从头开始。需要保留的内容，等会儿要刷新预览亲自核对。',
     fields: [
       ['storage', '哪些内容要在这台设备上保留？', '关掉再打开，哪些内容还在？也可以写无需保存'],
     ],
@@ -210,6 +210,16 @@ export function checkGuideStep(index, draft) {
   const feedback = guideFeedback(index, draft);
   if (feedback) throw Error(feedback);
 }
+function storageCheck(storage) {
+  // The answer can be just a list of fields. Skip clear opt-outs, but keep
+  // mixed decisions like “不保存草稿，只保留已提交的记录” intact.
+  const text = compact(storage);
+  if (/^(?:无|没有|不用|不需要|无需|临时(?:使用|计算)?)$/.test(text)) return '';
+  if (/^(?:(?:刷新|关闭|关掉)(?:页面)?后)?(?:清空|重置|从头开始)$/.test(text)) return '';
+  const rest = text.replace(/(?:不(?:用|需要|要|必)?|无需|无须)(?:保存|保留|存储|存|记住|记录)/g, '');
+  if (rest !== text && !/存|保留|记住|留下|还在|找回|只|但|[，,。；;]/.test(rest)) return '';
+  return `记下刚才的结果，点教练的「刷新预览」，核对是否符合「${storage}」`;
+}
 export function guidedPlan(draft) {
   const answers = {};
   for (const [index, { fields }] of walkthrough.entries()) {
@@ -222,7 +232,7 @@ export function guidedPlan(draft) {
     question: walkthrough[1].fields[0][1],
     answer: rule,
     steps: [action, storage, result].join('\n'),
-    checks: [normal, edge].join('\n'),
+    checks: [normal, storageCheck(storage), edge].filter(Boolean).join('\n'),
   };
 }
 export const examples = [
@@ -472,6 +482,8 @@ export function changeNext(p, command, test) {
   p.stage = 'prompt';
 }
 function clearDraft(p) {
+  delete p.commandBase;
+  delete p.alternateCommand;
   delete p.checkDraft;
   delete p.newCheck;
   delete p.repairDraft;

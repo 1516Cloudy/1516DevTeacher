@@ -468,6 +468,7 @@ async function exercise(playback) {
   const counter =
     '<!doctype html><html><body><button onclick="this.textContent=Number(this.textContent)+1">0</button></body></html>';
   await answer(counter.replace('>0<', '>1<'));
+  $('.tests input').click();
   await click('repair');
   fill('feedback', '有问题');
   await click('fix');
@@ -489,6 +490,7 @@ async function exercise(playback) {
   await click('close');
   await click('build');
   await answer(counter);
+  check(!$('.tests :checked') && !$('#observed').value, '修复版需要重新核对，不能带入上版勾选');
   await compare([feedback]);
   check($('#previousIssue').textContent.includes(feedback), '复测时应能对照原问题');
   for (const item of document.querySelectorAll('.tests input')) item.click();
@@ -499,6 +501,24 @@ async function exercise(playback) {
     return false;
   }, '没有新增例子时仍应单独确认复测');
   check(button('pass') && !$('#confirmedFix').checked, '不应自动勾选或放行未复测的版本');
+  $('#confirmedFix').click();
+  $('.tests input').click();
+  await click('home');
+  await click('openCurrent');
+  check(
+    $('#confirmedFix').checked && !$('.tests input').checked &&
+      $('.tests input[value="1"]').checked && $('#observed').value === '初始为零，点击两次显示二',
+    '离开同一版再继续，保留实际结果、复测确认和每一项最新的勾选状态',
+  );
+  await click('versions');
+  await click('restore', 0);
+  check(!$('.tests :checked') && !$('#confirmedFix'), '回退旧版后应重新核对');
+  await click('versions');
+  await click('restore', 1);
+  check(
+    !$('.tests :checked') && !$('#confirmedFix').checked && $('#observed').value === '初始为零，点击两次显示二',
+    '重新恢复修复版应清空勾选和复测确认，仍能查阅这版的实测',
+  );
   $('#confirmedFix').click();
   await accept(2, '初始为零，点击两次显示二');
   const repaired = {
@@ -742,6 +762,43 @@ async function exercise(playback) {
     ),
     '第一课应当用学员自己的决定逐项解释开发指令',
   );
+  const generated = $('#command').value;
+  const addition = '\n暂停时按钮显示「继续」，不要自动清零。';
+  fill('command', generated + addition);
+  await click('back');
+  await click('planNext');
+  check(
+    $('#command').value === generated + addition && !$('#alternateCommand'),
+    '返回查看未改动的方案，不应重写学员的开发指令',
+  );
+  await click('back');
+  const newTitle = '面试练习计时器';
+  fill('title', newTitle);
+  await click('planNext');
+  check(
+    $('#command').value.includes(newTitle) && $('#command').value.endsWith(addition) &&
+      $('#alternateCommand').value === generated + addition,
+    '更新方案时应保留末尾补充和完整的原稿',
+  );
+  const manual = '把经过时间显示在「开始」下方。<b>最多显示 99 分钟。</b>';
+  fill('command', manual);
+  await click('back');
+  fill('first', '帮我练习面试，计时到秒');
+  await click('planNext');
+  const updatedCommand = $('#command').value;
+  check(
+    updatedCommand.includes('计时到秒') && $('#alternateCommand').value === manual,
+    '改动过方案和指令时，两份草稿都应可见',
+  );
+  await click('swapCommand');
+  check($('#command').value === manual && $('#alternateCommand').value === updatedCommand, '可换回手写指令');
+  await click('swapCommand');
+  await click('context');
+  check(
+    $('#outgoing').value.includes(updatedCommand) && !$('#outgoing').value.includes(manual),
+    '另一份草稿不应随当前指令发给 AI',
+  );
+  await click('close');
   await home(2);
   const timerId = $('.shelf .project').dataset.id;
 
@@ -801,6 +858,7 @@ async function exercise(playback) {
   await click('close');
   $(`.shelf .project[data-id="${timerId}"]`).click();
   await tick();
+  check($('#command').value === updatedCommand && $('#alternateCommand').value === manual, '重开草稿能继续核对');
   await click('build');
   const timer = '<!doctype html><html><body><button>开始计时</button></body></html>';
   await answer(timer);

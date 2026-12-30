@@ -574,6 +574,27 @@ function advice() {
   }
   return `<div class="advice">${ask}<small>把当前草稿给模型看，请它找出容易忽略的地方。你来做决定。</small>${question}</div>`;
 }
+function prepareGuidedCommand() {
+  const next = demonstration(p);
+  const base = p.commandBase;
+  if (!p.command.trim() || p.command === base) {
+    p.command = next;
+  } else if (next !== base && next !== p.command) {
+    // The plan and the learner's draft both changed. Only carry over a
+    // literal addition. Keep arbitrary rewrites available for comparison.
+    p.alternateCommand = p.command;
+    const addition = base && p.command.startsWith(base) ? p.command.slice(base.length) : '';
+    p.command = next.endsWith(addition) ? next : next + addition;
+  }
+  p.commandBase = next;
+}
+function commandComparison() {
+  if (!p.alternateCommand || p.fix || p.mode !== 1) return '';
+  return `<details open id="commandComparison"><summary>方案改过了，核对两份指令</summary>
+    <p>你上次补写的要求还适用吗？对照新方案，把要保留的内容写进下方编辑框。只有编辑框里的指令会随当前方案发送。</p>
+    <label>另一份草稿<textarea readonly id="alternateCommand" rows="5">${esc(p.alternateCommand)}</textarea></label>
+    ${btn('swapCommand', '交换两份草稿', 'light')}</details>`;
+}
 function promptReview() {
   if (p.fix) {
     const note = p.repairDraft?.check
@@ -645,7 +666,7 @@ function retestPanel(v) {
   return `<blockquote id="previousIssue"><strong>上次遇到的问题</strong>\n${esc(v.repair.issue)}</blockquote>${
     v.repair.check
       ? '<small>先试第一项，看看上次的问题有没有解决。</small>'
-      : '<label class="confirm-fix"><input id="confirmedFix" type="checkbox"><span>我按上次的操作重试，确认问题已解决</span></label>'
+      : `<label class="confirm-fix"><input id="confirmedFix" type="checkbox"${v.verification?.confirmedFix === true ? ' checked' : ''}><span>我按上次的操作重试，确认问题已解决</span></label>`
   }`;
 }
 function compareVersions(v) {
@@ -706,7 +727,7 @@ function lesson() {
               ? '这次只看题目'
               : '你来定第一版的范围',
         walked
-          ? '教练把你的回答整理成了方案。对照规则，看最后两个例子能不能试出 AI 理解错的地方。'
+          ? '教练把你的回答整理成了方案。对照规则，看最后一项测试能不能试出 AI 理解错的地方。'
           : guided
             ? '想清楚给谁用、点哪里、做完看到什么。先定下规则，再让 AI 写程序。'
             : p.repeat
@@ -747,7 +768,7 @@ function lesson() {
         1000,
       ) +
       (guided
-        ? '<h3>三　提前想好怎么试</h3><small>先试一次正常操作，再故意输错一次。每项写下操作和应当看到的结果。</small>'
+        ? '<h3>三　提前想好怎么试</h3><small>先试正常操作。要保留数据时，刷新预览再核对。最后试一次输错或刚好到界限的情况。</small>'
         : '') +
       field(
         '怎么知道做对了 · 每行一项',
@@ -803,7 +824,15 @@ function lesson() {
             : '写清目标和限制，核对随指令一起发送的内容。',
       ) +
       promptReview() +
-      field('给大模型的指令 · 可以编辑', 'command', p.command, '由你来下达开发指令', p.mode === 2 ? 4 : 8, 8000) +
+      commandComparison() +
+      field(
+        '给大模型的指令 · 可以编辑',
+        'command',
+        p.command,
+        '由你来下达开发指令',
+        p.mode === 2 ? 4 : 8,
+        Math.max(8000, p.command.length),
+      ) +
       (p.mode === 3 && !p.fix ? advice() : '') +
       `<small>发送时会附上项目目标、${p.mode === 2 ? '' : '步骤、'}验收要求${v ? '和当前源码' : ''}。${provider === 'manual' ? '复制给常用的 AI 后，把完整回答粘回来。' : '模型服务可能计费。'}</small>` +
       actions(
@@ -827,7 +856,12 @@ function lesson() {
       (comparison(p)
         ? `<div class="hint">先想一想，什么应该变，什么要保持原样？${btn('compare', '对照试用两版', 'light')}</div>`
         : '') +
-      `${v.replay ? '<p class="hint">这是示范验收练习。修复示范也会保留在这里。想练习从头开发，可以回到「我的项目」选题跟练。</p>' : ''}${btn('jumpPreview', '去操作作品 ↓', 'light jump')}<div class="tests">${v.checks.map((item, i) => `<label><input type="checkbox" value="${i}"><span>${esc(item)}</span></label>`).join('')}</div>` +
+      `${v.replay ? '<p class="hint">这是示范验收练习。修复示范也会保留在这里。想练习从头开发，可以回到「我的项目」选题跟练。</p>' : ''}${btn('jumpPreview', '去操作作品 ↓', 'light jump')}<div class="tests">${v.checks
+        .map(
+          (item, i) =>
+            `<label><input type="checkbox" value="${i}"${v.verification?.checked?.[i] === true ? ' checked' : ''}><span>${esc(item)}</span></label>`,
+        )
+        .join('')}</div>` +
       field(
         v.repair ? '重新操作后，实际看到了什么？' : '实际看到了什么',
         'observed',
@@ -1303,9 +1337,14 @@ async function action(op, b) {
       for (const f of ['title', 'first', 'steps', 'checks']) p[f] = requireValue(f);
       if (p.mode === 1) p.answer = requireValue('answer');
       checkPlan(p);
-      if (p.mode === 1) p.command = demonstration(p);
+      if (p.mode === 1) prepareGuidedCommand();
       p.stage = 'prompt';
       break;
+    case 'swapCommand':
+      [p.command, p.alternateCommand] = [p.alternateCommand, p.command];
+      render();
+      $('#command').focus();
+      return;
     case 'change':
     case 'retryChange':
       revision(p, op === 'retryChange');
@@ -1339,6 +1378,8 @@ async function action(op, b) {
         render();
         return repairPanel(v, draft);
       }
+      // Projects saved on the prompt screen before draft comparison shipped.
+      if (p.mode === 1) p.commandBase ??= demonstration(p);
       p.stage = p.mode === 2 ? 'change' : 'plan';
       if (p.stage === 'change') p.checks = v.checks.join('\n');
       break;
@@ -1391,16 +1432,20 @@ async function action(op, b) {
         runtimeError,
         $('#confirmedFix')?.checked,
       );
+      delete v.verification;
       break;
     case 'repair':
       return repairPanel(v);
     case 'fix':
       repairNext(p, requireValue('feedback'), $('#retest').value, $('#error').value);
+      delete v.verification;
       break;
     case 'versions':
       return versions();
     case 'restore':
       restore(p, i);
+      // Restoring an unfinished version starts a new test of that version.
+      delete active().verification;
       break;
     case 'code':
       return popup(
@@ -1505,6 +1550,13 @@ document.addEventListener('click', async (event) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.id === 'provider') providerFields();
+  if (p?.stage === 'test' && e.target.matches('.tests input, #confirmedFix')) {
+    active().verification = {
+      checked: Array.from(document.querySelectorAll('.tests input'), (el) => el.checked),
+      confirmedFix: $('#confirmedFix')?.checked,
+    };
+    save();
+  }
 });
 document.addEventListener(
   'toggle',
